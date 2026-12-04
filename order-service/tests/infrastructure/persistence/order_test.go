@@ -3,6 +3,7 @@ package persistence_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
@@ -100,7 +101,9 @@ func TestOrderRepository_ListByCustomer(t *testing.T) {
 func TestOrderRepository_ListByRestaurant(t *testing.T) {
 	repo, restaurants, orders := setupOrderRepo(t)
 
-	found, err := repo.ListByRestaurant(context.Background(), restaurants[0].ID, restaurants[0].OwnerID, nil, 10)
+	found, err := repo.ListByRestaurant(
+		context.Background(), restaurants[0].ID, restaurants[0].OwnerID, nil, 10,
+	)
 
 	require.NoError(t, err)
 	require.Len(t, found, 1)
@@ -110,7 +113,9 @@ func TestOrderRepository_ListByRestaurant(t *testing.T) {
 func TestOrderRepository_ListByRestaurant_WrongOwner_ReturnsEmpty(t *testing.T) {
 	repo, restaurants, _ := setupOrderRepo(t)
 
-	found, err := repo.ListByRestaurant(context.Background(), restaurants[0].ID, restaurants[1].OwnerID, nil, 10)
+	found, err := repo.ListByRestaurant(
+		context.Background(), restaurants[0].ID, restaurants[1].OwnerID, nil, 10,
+	)
 
 	require.NoError(t, err)
 	assert.Empty(t, found, "a different restaurant's owner must not see this restaurant's orders")
@@ -198,4 +203,49 @@ func TestOrderRepository_SetPaymentID_NotPending_ReturnsStatusChanged(t *testing
 	require.NoError(t, err)
 	assert.Nil(t, found.PaymentID, "a cancelled order must not get a payment attached")
 	assert.Equal(t, order.StatusCancelled, found.Status)
+}
+
+func TestOrderRepository_CancelUnpaid(t *testing.T) {
+	repo, restaurants, orders := setupOrderRepo(t)
+	db := testutil.DB(t)
+	old := time.Now().UTC().Add(-20 * time.Minute)
+	cutoff := time.Now().UTC().Add(-10 * time.Minute)
+
+	newOrder := func(status order.OrderStatus, paymentID *string, placedAt time.Time) uuid.UUID {
+		o := order.NewOrder(
+			testutil.MustNewID(), testutil.MustNewID(), restaurants[0].ID,
+			order.FulfillmentPickup, "sweep.customer@example.com", nil,
+			nil, nil, nil,
+			[]order.OrderItem{},
+			decimal.NewFromFloat(10.00), decimal.Zero, decimal.NewFromFloat(10.00),
+			"EUR", false,
+		)
+		require.NoError(t, repo.Create(context.Background(), o))
+		require.NoError(t, db.DB.Model(&order.Order{}).Where("id = ?", o.ID).Updates(map[string]any{
+			"status": status, "payment_id": paymentID, "placed_at": placedAt,
+		}).Error)
+
+		return o.ID
+	}
+
+	paymentID := "pay_old"
+	unpaidOld := newOrder(order.StatusPending, nil, old)
+	paidOld := newOrder(order.StatusPending, &paymentID, old)
+	confirmedOld := newOrder(order.StatusConfirmed, nil, old)
+
+	cancelled, err := repo.CancelUnpaid(context.Background(), cutoff)
+
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{unpaidOld}, cancelled)
+
+	found, err := repo.FindByID(context.Background(), unpaidOld)
+	require.NoError(t, err)
+	assert.Equal(t, order.StatusCancelled, found.Status)
+	assert.NotNil(t, found.CancelledAt)
+
+	for _, id := range []uuid.UUID{paidOld, confirmedOld, orders[0].ID} {
+		found, err := repo.FindByID(context.Background(), id)
+		require.NoError(t, err)
+		assert.NotEqual(t, order.StatusCancelled, found.Status, "only old pending orders without a payment")
+	}
 }

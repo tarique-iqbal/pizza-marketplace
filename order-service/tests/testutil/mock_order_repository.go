@@ -2,6 +2,7 @@ package testutil
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -18,6 +19,10 @@ type MockOrderRepository struct {
 
 	SetPaymentIDCalls []SetPaymentIDCall
 	SetPaymentIDErr   error
+
+	CancelUnpaidCalls  []time.Time
+	CancelUnpaidResult []uuid.UUID
+	CancelUnpaidErr    error
 
 	FindByIDResult                   *order.Order
 	FindByIDErr                      error
@@ -73,6 +78,11 @@ func (m *MockOrderRepository) SetPaymentID(_ context.Context, id uuid.UUID, paym
 	return m.SetPaymentIDErr
 }
 
+func (m *MockOrderRepository) CancelUnpaid(_ context.Context, placedBefore time.Time) ([]uuid.UUID, error) {
+	m.CancelUnpaidCalls = append(m.CancelUnpaidCalls, placedBefore)
+	return m.CancelUnpaidResult, m.CancelUnpaidErr
+}
+
 func (m *MockOrderRepository) FindByID(_ context.Context, _ uuid.UUID) (*order.Order, error) {
 	return m.FindByIDResult, m.FindByIDErr
 }
@@ -97,7 +107,10 @@ func (m *MockOrderRepository) ListByCustomer(
 	after *order.PageCursor,
 	limit int,
 ) ([]order.Order, error) {
-	m.ListByCustomerCalls = append(m.ListByCustomerCalls, ListOrdersCall{ID: customerID, After: after, Limit: limit})
+	m.ListByCustomerCalls = append(
+		m.ListByCustomerCalls,
+		ListOrdersCall{ID: customerID, After: after, Limit: limit},
+	)
 	return m.ListByCustomerResult, m.ListByCustomerErr
 }
 

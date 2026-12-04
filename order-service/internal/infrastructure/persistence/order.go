@@ -3,6 +3,7 @@ package persistence
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -44,6 +45,19 @@ func (r *OrderRepository) SetPaymentID(ctx context.Context, id uuid.UUID, paymen
 	}
 
 	return nil
+}
+
+func (r *OrderRepository) CancelUnpaid(ctx context.Context, placedBefore time.Time) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+
+	err := r.db.WithContext(ctx).Raw(`
+		UPDATE orders SET status = ?, cancelled_at = ?
+		WHERE status = ? AND payment_id IS NULL AND placed_at < ?
+		RETURNING id`,
+		order.StatusCancelled, time.Now().UTC(), order.StatusPending, placedBefore,
+	).Scan(&ids).Error
+
+	return ids, err
 }
 
 func (r *OrderRepository) FindByID(ctx context.Context, id uuid.UUID) (*order.Order, error) {
