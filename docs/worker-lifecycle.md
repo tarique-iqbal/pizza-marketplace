@@ -93,6 +93,8 @@ least one "business" goroutine plus the health-server goroutine:
   spawns a *further* batch-processing goroutine tracked by the `Worker`'s own private `WaitGroup`
   (`activeWg`), entirely invisible to `runner.go`. This nested concurrency matters for shutdown — see
   below.
+- **Unpaid-order sweeper goroutine** (`sweep.Worker.Start(ctx)`) — order-worker only. A ticker loop that runs
+  one `UPDATE` per tick in the goroutine itself (no nested goroutines), and returns once `ctx` is cancelled.
 - **Health server goroutine** (`runHealthServer(ctx, handler)`) — present in every service. Builds a gin
   router with `/healthz/liveness`/`/healthz/readiness`, runs `http.Server.ListenAndServe` in its own
   sub-goroutine so it can simultaneously watch for `ctx.Done()`, and on cancellation calls `Shutdown` with
@@ -113,6 +115,8 @@ least one "business" goroutine plus the health-server goroutine:
    - The outbox worker's ticker `select` sees `<-ctx.Done()`, logs `"stopping worker..."`, and calls its own
      internal `shutdown()` — which waits for its *own* in-flight batches (`activeWg`) to finish, capped at
      its own `StopTimeout` (**30 seconds** by `DefaultConfig()`).
+   - order-worker's unpaid-order sweeper either sees `<-ctx.Done()` in its `select` and returns, or has its
+     in-flight `UPDATE` cancelled with `ctx`. It's one statement, so it commits fully or not at all.
    - The health server's `select` sees `<-ctx.Done()` and calls `server.Shutdown()` with its own 5-second
      timeout.
 4. As each goroutine's function body returns, its `defer r.wg.Done()` fires.
@@ -186,7 +190,7 @@ the Go runtime's signal handling entirely and is never caught by application cod
 |---|---|---|---|---|
 | identity-worker | — | ✓ | postgres, rabbitmq-publisher | Postgres (via embedded `Shared.Close()`), Publisher |
 | restaurant-worker | ✓ | ✓ | postgres, rabbitmq-publisher, rabbitmq-consumer | DB, Consumer, Publisher |
-| order-worker | ✓ | ✓ | postgres, rabbitmq-publisher, rabbitmq-consumer | DB, Consumer, Publisher |
+| order-worker | ✓ | ✓ (+ unpaid-order sweeper) | postgres, rabbitmq-publisher, rabbitmq-consumer | DB, Consumer, Publisher |
 | payment-worker | — | ✓ | postgres, rabbitmq-publisher | DB, Publisher (no consumer — this service never consumes) |
 | customer-worker | ✓ | ✓ | postgres, rabbitmq-publisher, rabbitmq-consumer | DB, Consumer, Publisher |
 | search-worker | ✓ | — | elasticsearch, rabbitmq-consumer | Consumer only (no DB, no outbox) |
