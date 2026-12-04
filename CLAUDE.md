@@ -66,7 +66,7 @@ docker compose up --build
   - `identity-worker`: no outbox event leaves identity-service (no OTP/welcome email, no restaurant row for new owners).
   - `restaurant-worker`: `restaurant.initiated` is never consumed (no restaurant row), and restaurant-service's own outbox events never leave either.
   - `search-worker`: the search index stays permanently empty, `/search` returns nothing.
-  - `order-worker`: the local read-model never syncs, orders never confirm/cancel in response to payment events, its own outbox never drains.
+  - `order-worker`: the local read-model never syncs, orders never confirm/cancel in response to payment events, orders without a payment are never cleaned up, its own outbox never drains.
   - `payment-worker`: `payment.succeeded`/`payment.failed` never leave payment-service (this worker has no inbound consumer, it only relays its own outbox).
   - `customer-worker`: no customer profile row or saved address is ever created, `customer.phone_updated` never leaves.
 
