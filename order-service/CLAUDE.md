@@ -13,7 +13,7 @@ Routes (behind Traefik, no `jwt@docker` label — auth enforced per-route-group 
 - `POST /orders` — checkout: converts the current cart into an `Order`, revalidates every line against live prices/availability, checks fulfillment support and minimum order, geocodes+validates the delivery radius, then calls payment-service for a real checkout URL. See `internal/application/order/commands/checkout.go`.
 - `GET /orders/:id` — customer-or-owner (`m.Auth` only, branch on `X-User-Role` inside the query using `FindByIDAndCustomer`/`FindByIDAndRestaurantOwner`, never fetch-then-compare). `GET /orders` — the caller's own orders (customer), cursor-paginated.
 - `GET /orders/restaurants/:id`, `POST /orders/:id/ready`, `POST /orders/:id/complete` — owner-only (`m.EnsureOwner`), scoped to the given restaurant ID with the owner check re-verified server-side, never trusted from the path alone.
-- No cancel endpoint, for any role: a `pending` order ends only through `payment.succeeded`/`payment.failed`, since a manual cancel would race the payment and there are no refunds.
+- No cancel endpoint, for any role: a `pending` order ends only through `payment.succeeded`/`payment.failed` or the unpaid-order sweeper, since a manual cancel would race the payment and there are no refunds.
 - `GET /healthz/liveness`, `GET /healthz/readiness` (checks Postgres) — container-internal only, not Traefik-routed. `order-worker` serves the same two paths on its own `:8081` (checks Postgres plus its RabbitMQ publisher and consumer connections there, `rabbitmq-publisher` and `rabbitmq-consumer`, since the worker holds all three live).
 
 ## Commands
@@ -22,6 +22,7 @@ Run from inside `order-service/`:
 ```bash
 go run ./cmd/api      # HTTP API (or `air -c .air.toml` for live reload, matches the dev container)
 go run ./cmd/worker   # RabbitMQ consumer (restaurant.events/identity.events/payment.events) + outbox relay
+                      # + unpaid-order sweeper
 go test ./...
 go test ./... -run TestName
 ```
@@ -36,6 +37,7 @@ Same shape as restaurant-service: `tests/` mirrors `internal/`, real GORM `TestD
 - **Order totals are always computed server-side** from the local read-model. `Checkout`'s request body carries no price fields at all, only IDs and quantities — a `decimal.Decimal` field can't carry a `go-playground/validator` numeric tag, so keeping prices off the wire entirely avoids the problem.
 - **A cart is scoped to one restaurant at a time** (`carts.customer_id UNIQUE`) — adding an item from a different restaurant than the cart's current one returns `409` rather than silently clearing the cart.
 - **The payment-service gRPC call happens outside the checkout transaction** (`internal/application/order/commands/checkout.go`) — a network call shouldn't hold DB locks open; a `payment_id` is recorded with a separate `UPDATE` afterward.
+- **`pending` orders without a payment are cancelled by order-worker's sweeper** (`internal/application/order/sweep/`) after 10 minutes, in one conditional `UPDATE`. Checkout attaches the payment with `SetPaymentID` (`WHERE status = 'pending'`), never a full-row save, so a late `CreatePayment` can't revive a swept order: it gets `409` and its payment is cancelled.
 - **The payment saga closes asynchronously, never synchronously**: order-service only learns a payment outcome by consuming `payment.succeeded`/`payment.failed`. Both handlers treat `order.ErrInvalidStatusTransition` as an idempotent no-op — Mollie retries its webhook for up to ~26h, and RabbitMQ redelivery must never double-confirm/double-cancel.
 - **Read-model writes are upserts guarded by `updated_at`** (`ON CONFLICT ... WHERE updated_at < excluded.updated_at`, except `customers` which has no `updated_at` and uses plain `DoNothing`) — never trust event delivery order.
 - **The generated gRPC `pb` client code** (`internal/infrastructure/payment/pb/`) is copied by hand from payment-service's own `internal/interfaces/grpc/pb/` — no shared Go module between services, kept in sync manually.
