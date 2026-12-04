@@ -39,8 +39,8 @@ flowchart LR
 cmd/api                              → Gin HTTP server: /cart, /cart/items[/:itemId], /orders and its
                                         tracking/lifecycle sub-routes — all live
 cmd/worker                           → RabbitMQ consumer (restaurant.events + identity.events + payment.events)
-                                        + outbox relay, two goroutines side by side — same shape as
-                                        restaurant-service's cmd/worker
+                                        + outbox relay + unpaid-order sweeper, three goroutines side by
+                                        side
 internal/domain/order                → Order/OrderItem aggregate + state machine, DomainEvent/OrderConfirmed,
                                         OrderRepository (incl. PageCursor keyset pagination), GeocodeEntry/
                                         GeocodeRepository, Geocoder, PaymentProvider interfaces, errors
@@ -278,13 +278,16 @@ own precedent for any command with real transactional behavior.
 7. **One transaction**: insert `Order` (status `pending`, no `payment_id` yet) + `OrderItems`, clear the cart.
 8. Outside that transaction (a gRPC call shouldn't hold DB locks open): call `PaymentProvider.CreatePayment`
    with a redirect URL built from `FRONTEND_BASE_URL + "/orders/" + orderID` → `{paymentID, checkoutURL}`.
-9. `UPDATE orders SET payment_id = ?`, return `checkoutUrl` to the caller.
+9. `SetPaymentID`: `UPDATE orders SET payment_id = ? WHERE id = ? AND status = 'pending'`, return
+   `checkoutUrl` to the caller. If the unpaid-order sweeper cancelled the order while `CreatePayment` was
+   running, 0 rows change: checkout best-effort cancels the new payment and returns `409`, so a cancelled
+   order never gets a payment the customer could still complete.
 
 **`PaymentProvider` is `payment.NewClient` (gRPC) wrapped in `payment.NewCircuitBreakerProvider`** —
 `internal/infrastructure/payment/grpc_client.go` implements `order.PaymentProvider` by calling
-payment-service's `CreatePayment`/`CancelPayment`/`GetPaymentStatus` RPCs (plaintext gRPC, internal Docker
-network only); `circuit_breaker.go` decorates it with three independent `sony/gobreaker/v2` breakers (one
-per method, since they return different types), tripping after 5 consecutive failures and translating a
+payment-service's `CreatePayment`/`CancelPayment` RPCs (plaintext gRPC, internal Docker network only);
+`circuit_breaker.go` decorates it with two independent `sony/gobreaker/v2` breakers (one per method, since
+they return different types), tripping after 5 consecutive failures and translating a
 breaker-open error to `order.ErrPaymentServiceUnavailable` (503) rather than leaking a `gobreaker`-specific
 error. `APIContainer` constructs the raw client, wraps it, and passes the wrapped value into `Checkout` —
 the raw client is what `APIContainer.Close()` closes.
@@ -304,7 +307,7 @@ treat `order.ErrInvalidStatusTransition` as an idempotent no-op, since Mollie re
 stateDiagram-v2
     [*] --> pending: Checkout
     pending --> confirmed: payment.succeeded
-    pending --> cancelled: payment.failed
+    pending --> cancelled: payment.failed, or no payment after 10 min
     confirmed --> ready: MarkReady (optional)
     confirmed --> completed: Complete
     ready --> completed: Complete
@@ -342,10 +345,17 @@ status.
 **There is no cancel endpoint, for customers or owners.** A `pending` order is waiting on the customer's
 payment, and a manual cancel would race it: order-service only learns a payment outcome by consuming
 `payment.succeeded`/`payment.failed`, so the money could be captured after the order was cancelled, and
-this system has no refund path. A `pending` order is cancelled only by `PaymentFailedHandler`; a customer who
-doesn't want the order just doesn't pay. Cancelling a `confirmed` order would need a refund.
-`PaymentProvider.CancelPayment`/`GetPaymentStatus` are implemented by the gRPC client and circuit breaker,
-but nothing in this service calls them.
+this system has no refund path. A customer who doesn't want the order just doesn't pay. Cancelling a
+`confirmed` order would need a refund.
+
+**A `pending` order is cancelled by `PaymentFailedHandler` or by the unpaid-order sweeper.** The sweeper
+(`internal/application/order/sweep/`, an order-worker goroutine) runs every minute and cancels `pending`
+orders that have no `payment_id` and were placed more than 10 minutes ago: checkout committed the order,
+then `CreatePayment` failed, so the customer never got a checkout URL and no payment exists that could
+expire. It is one `UPDATE ... WHERE status = 'pending' AND payment_id IS NULL AND placed_at < ? RETURNING
+id`, so it can't overwrite a concurrent status change, and each cancelled order counts as
+`orders.cancelled{source="no_payment"}`. Its query runs untraced (`telemetry.WithoutTracing`), like the
+outbox poll. Orders that have a payment are left to payment-service's outcome events.
 
 ## Migrations
 
