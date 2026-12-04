@@ -166,7 +166,7 @@ nothing.
 |---|---|---|
 | `orders_placed_total` | order-api, `Checkout` after its transaction | `fulfillment` |
 | `orders_confirmed_total` | order-worker, `payment.succeeded` handler | `fulfillment` |
-| `orders_cancelled_total` | order-api (`Cancel`), order-worker (`payment.failed` handler) | `source`: `customer`, `owner`, `payment_failed` |
+| `orders_cancelled_total` | order-worker, `payment.failed` handler | `source`: `payment_failed` |
 | `orders_completed_total` | order-api, `Complete` | `fulfillment` |
 | `order_completion_duration_seconds_*` | order-api, `Complete`: completed minus placed | `fulfillment`; buckets 5, 10, 15, 20, 30, 45, 60, 90, 120 min |
 | `payments_succeeded_total` | payment-api, Mollie webhook | none |
@@ -174,8 +174,7 @@ nothing.
 
 `fulfillment` is `delivery` or `pickup`. No label carries an order, user or restaurant ID.
 
-The same counter can come from two binaries (`orders_cancelled_total` from order-api and order-worker), so `job`
-differs per source. Aggregate away `job` when charting totals:
+Example queries:
 
 ```promql
 # cancellations per minute by source

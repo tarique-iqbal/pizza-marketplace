@@ -61,9 +61,8 @@ Share of server-side status codes (`UNKNOWN`, `DEADLINE_EXCEEDED`, `UNIMPLEMENTE
 `DATA_LOSS`) per payment-api method, health checks excluded, above 1% for 5 minutes. `NOT_FOUND` and
 `INVALID_ARGUMENT` are answers, not faults.
 
-It exists alongside the 5xx rule because not every failed payment call reaches the HTTP side: order-service
-returns 503 when checkout or the pre-cancel status check fails, but a failed `CancelPayment` is only logged and
-the cancel still returns 200.
+It exists alongside the 5xx rule because it measures payment-api per method, while the 5xx rule only sees
+the HTTP status order-service returns for checkout.
 
 When it fires:
 - Service RED → gRPC row: which method.
