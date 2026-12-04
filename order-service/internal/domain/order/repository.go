@@ -11,6 +11,7 @@ type OrderRepository interface {
 	WithTx(tx *gorm.DB) OrderRepository
 	Create(ctx context.Context, order *Order) error
 	Update(ctx context.Context, order *Order) error
+	SetPaymentID(ctx context.Context, id uuid.UUID, paymentID string) error
 	FindByID(ctx context.Context, id uuid.UUID) (*Order, error)
 	FindByIDAndCustomer(ctx context.Context, id, customerID uuid.UUID) (*Order, error)
 	FindByIDAndRestaurantOwner(ctx context.Context, id, ownerID uuid.UUID) (*Order, error)

@@ -32,6 +32,20 @@ func (r *OrderRepository) Update(ctx context.Context, o *order.Order) error {
 	return r.db.WithContext(ctx).Omit(clause.Associations).Save(o).Error
 }
 
+func (r *OrderRepository) SetPaymentID(ctx context.Context, id uuid.UUID, paymentID string) error {
+	res := r.db.WithContext(ctx).Model(&order.Order{}).
+		Where("id = ? AND status = ?", id, order.StatusPending).
+		Update("payment_id", paymentID)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return order.ErrStatusChanged
+	}
+
+	return nil
+}
+
 func (r *OrderRepository) FindByID(ctx context.Context, id uuid.UUID) (*order.Order, error) {
 	var o order.Order
 

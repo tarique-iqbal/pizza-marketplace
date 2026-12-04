@@ -16,6 +16,9 @@ type MockOrderRepository struct {
 	Updated   []order.Order
 	UpdateErr error
 
+	SetPaymentIDCalls []SetPaymentIDCall
+	SetPaymentIDErr   error
+
 	FindByIDResult                   *order.Order
 	FindByIDErr                      error
 	FindByIDAndCustomerResult        *order.Order
@@ -29,6 +32,11 @@ type MockOrderRepository struct {
 	ListByRestaurantResult []order.Order
 	ListByRestaurantErr    error
 	ListByRestaurantCalls  []ListByRestaurantCall
+}
+
+type SetPaymentIDCall struct {
+	ID        uuid.UUID
+	PaymentID string
 }
 
 type ListOrdersCall struct {
@@ -58,6 +66,11 @@ func (m *MockOrderRepository) Create(_ context.Context, o *order.Order) error {
 func (m *MockOrderRepository) Update(_ context.Context, o *order.Order) error {
 	m.Updated = append(m.Updated, *o)
 	return m.UpdateErr
+}
+
+func (m *MockOrderRepository) SetPaymentID(_ context.Context, id uuid.UUID, paymentID string) error {
+	m.SetPaymentIDCalls = append(m.SetPaymentIDCalls, SetPaymentIDCall{ID: id, PaymentID: paymentID})
+	return m.SetPaymentIDErr
 }
 
 func (m *MockOrderRepository) FindByID(_ context.Context, _ uuid.UUID) (*order.Order, error) {

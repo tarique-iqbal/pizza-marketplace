@@ -171,3 +171,31 @@ func TestOrderRepository_Update(t *testing.T) {
 	assert.Equal(t, order.StatusConfirmed, found.Status)
 	require.NotNil(t, found.ConfirmedAt)
 }
+
+func TestOrderRepository_SetPaymentID_Pending(t *testing.T) {
+	repo, _, orders := setupOrderRepo(t)
+
+	require.NoError(t, repo.SetPaymentID(context.Background(), orders[0].ID, "pay_123"))
+
+	found, err := repo.FindByID(context.Background(), orders[0].ID)
+	require.NoError(t, err)
+	require.NotNil(t, found.PaymentID)
+	assert.Equal(t, "pay_123", *found.PaymentID)
+	assert.Equal(t, order.StatusPending, found.Status)
+}
+
+func TestOrderRepository_SetPaymentID_NotPending_ReturnsStatusChanged(t *testing.T) {
+	repo, _, orders := setupOrderRepo(t)
+	db := testutil.DB(t)
+	require.NoError(t, db.DB.Model(&order.Order{}).
+		Where("id = ?", orders[0].ID).
+		Update("status", order.StatusCancelled).Error)
+
+	err := repo.SetPaymentID(context.Background(), orders[0].ID, "pay_123")
+
+	assert.ErrorIs(t, err, order.ErrStatusChanged)
+	found, err := repo.FindByID(context.Background(), orders[0].ID)
+	require.NoError(t, err)
+	assert.Nil(t, found.PaymentID, "a cancelled order must not get a payment attached")
+	assert.Equal(t, order.StatusCancelled, found.Status)
+}
