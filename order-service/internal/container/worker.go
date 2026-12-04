@@ -4,6 +4,7 @@ import (
 	"log/slog"
 
 	orderhandlers "order-service/internal/application/order/handlers"
+	"order-service/internal/application/order/sweep"
 	outboxapp "order-service/internal/application/outbox"
 	appreadmodel "order-service/internal/application/readmodel"
 	"order-service/internal/domain/readmodel"
@@ -22,6 +23,7 @@ type WorkerContainer struct {
 	Consumer      *amqp.RabbitMQConsumer
 	Publisher     *amqp.RabbitMQPublisher
 	OutboxWorker  *outboxapp.Worker
+	UnpaidSweeper *sweep.Worker
 	HealthHandler *handlers.HealthHandler
 }
 
@@ -73,6 +75,7 @@ func NewWorkerContainer(logger *slog.Logger) (*WorkerContainer, error) {
 
 	relayer := outboxapp.NewRelay(publisher)
 	outboxWorker := outboxapp.NewWorker(base.OutboxRepo, relayer, outboxapp.DefaultConfig(), logger)
+	unpaidSweeper := sweep.NewWorker(orderRepo, sweep.DefaultConfig(), logger)
 
 	readiness := health.NewReadiness(
 		health.Check{Name: "postgres", Pinger: &db.Postgres{DB: base.DB}},
@@ -87,6 +90,7 @@ func NewWorkerContainer(logger *slog.Logger) (*WorkerContainer, error) {
 		Consumer:      consumer,
 		Publisher:     publisher,
 		OutboxWorker:  outboxWorker,
+		UnpaidSweeper: unpaidSweeper,
 		HealthHandler: healthHandler,
 	}, nil
 }

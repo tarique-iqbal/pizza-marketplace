@@ -48,6 +48,16 @@ func (r *runner) start(ctx context.Context, stop context.CancelFunc) {
 		r.app.OutboxWorker.Start(ctx)
 	}()
 
+	r.logger.InfoContext(ctx, "starting unpaid order sweeper")
+
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		defer r.recoverPanic(stop)
+
+		r.app.UnpaidSweeper.Start(ctx)
+	}()
+
 	r.logger.InfoContext(ctx, "starting health server", "addr", healthAddr)
 
 	r.wg.Add(1)

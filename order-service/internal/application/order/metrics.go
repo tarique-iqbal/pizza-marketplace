@@ -14,6 +14,7 @@ type CancelSource string
 
 const (
 	CancelSourcePaymentFailed CancelSource = "payment_failed"
+	CancelSourceNoPayment     CancelSource = "no_payment"
 )
 
 var (
