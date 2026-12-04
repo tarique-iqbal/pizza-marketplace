@@ -166,7 +166,7 @@ nothing.
 |---|---|---|
 | `orders_placed_total` | order-api, `Checkout` after its transaction | `fulfillment` |
 | `orders_confirmed_total` | order-worker, `payment.succeeded` handler | `fulfillment` |
-| `orders_cancelled_total` | order-worker, `payment.failed` handler | `source`: `payment_failed` |
+| `orders_cancelled_total` | order-worker: `payment.failed` handler, unpaid-order sweeper | `source`: `payment_failed`, `no_payment` |
 | `orders_completed_total` | order-api, `Complete` | `fulfillment` |
 | `order_completion_duration_seconds_*` | order-api, `Complete`: completed minus placed | `fulfillment`; buckets 5, 10, 15, 20, 30, 45, 60, 90, 120 min |
 | `payments_succeeded_total` | payment-api, Mollie webhook | none |
