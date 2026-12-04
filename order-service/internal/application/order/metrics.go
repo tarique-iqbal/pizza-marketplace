@@ -13,8 +13,6 @@ const meterScope = "order-service/internal/application/order"
 type CancelSource string
 
 const (
-	CancelSourceCustomer      CancelSource = "customer"
-	CancelSourceOwner         CancelSource = "owner"
 	CancelSourcePaymentFailed CancelSource = "payment_failed"
 )
 

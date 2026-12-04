@@ -16,7 +16,6 @@ func SetupOrderRoutes(router *gin.Engine, h *handlers.OrderHandler, m *middlewar
 	protected.POST("", h.Checkout)
 	protected.GET("", h.ListMyOrders)
 	protected.GET("/:id", h.GetOrder)
-	protected.POST("/:id/cancel", h.Cancel)
 
 	ownerOnly := orders.Group("")
 	ownerOnly.Use(m.Auth, m.EnsureOwner)
