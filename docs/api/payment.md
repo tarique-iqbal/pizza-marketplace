@@ -38,7 +38,7 @@ Response: `status`. Best-effort — cancelling a payment that already reached a 
 
 Response: `status` (`"pending"` \| `"succeeded"` \| `"failed"`) — a plain read of the locally-stored status, no live Mollie call. `codes.NotFound` if `payment_id` doesn't exist, `codes.InvalidArgument` if it isn't a valid UUID.
 
-order-service's gRPC client implements this and `CancelPayment`, but nothing in order-service calls either.
+order-service doesn't call this; it calls `CancelPayment` only when checkout finds its order was cancelled while the payment was being created.
 
 ## Webhook — `/webhooks/mollie`
 
