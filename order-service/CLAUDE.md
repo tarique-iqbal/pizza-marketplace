@@ -11,8 +11,9 @@ The customer-facing basket (`Cart`) and the `Order` aggregate: adding items, che
 Routes (behind Traefik, no `jwt@docker` label — auth enforced per-route-group in Gin instead, same as search-service):
 - `GET`/`POST`/`PATCH`/`DELETE` `/cart`, `/cart/items[/:itemId]` — any authenticated user, no role gate (an `owner` account can place an order too; see `Middleware.Auth` only, no `RequireRole`). No `DELETE /cart` (clear-whole-cart) endpoint exists.
 - `POST /orders` — checkout: converts the current cart into an `Order`, revalidates every line against live prices/availability, checks fulfillment support and minimum order, geocodes+validates the delivery radius, then calls payment-service for a real checkout URL. See `internal/application/order/commands/checkout.go`.
-- `GET /orders/:id`, `POST /orders/:id/cancel` — customer-or-owner (`m.Auth` only, branch on `X-User-Role` inside the query/command using `FindByIDAndCustomer`/`FindByIDAndRestaurantOwner`, never fetch-then-compare). `GET /orders` — the caller's own orders (customer), cursor-paginated.
+- `GET /orders/:id` — customer-or-owner (`m.Auth` only, branch on `X-User-Role` inside the query using `FindByIDAndCustomer`/`FindByIDAndRestaurantOwner`, never fetch-then-compare). `GET /orders` — the caller's own orders (customer), cursor-paginated.
 - `GET /orders/restaurants/:id`, `POST /orders/:id/ready`, `POST /orders/:id/complete` — owner-only (`m.EnsureOwner`), scoped to the given restaurant ID with the owner check re-verified server-side, never trusted from the path alone.
+- No cancel endpoint, for any role: a `pending` order ends only through `payment.succeeded`/`payment.failed`, since a manual cancel would race the payment and there are no refunds.
 - `GET /healthz/liveness`, `GET /healthz/readiness` (checks Postgres) — container-internal only, not Traefik-routed. `order-worker` serves the same two paths on its own `:8081` (checks Postgres plus its RabbitMQ publisher and consumer connections there, `rabbitmq-publisher` and `rabbitmq-consumer`, since the worker holds all three live).
 
 ## Commands
