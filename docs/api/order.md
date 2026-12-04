@@ -27,7 +27,6 @@ No price is ever stored on a cart line — `GET /cart` resolves every item's cur
 | `POST` | `/orders` | authenticated user | Checkout: convert the cart into an order and get a payment `checkoutUrl` |
 | `GET` | `/orders` | authenticated user (customer) | The caller's own orders, cursor-paginated |
 | `GET` | `/orders/:id` | customer or owning restaurant's owner | One order |
-| `POST` | `/orders/:id/cancel` | customer or owning restaurant's owner | Cancel a `pending` order |
 | `GET` | `/orders/restaurants/:id` | owner | A restaurant's orders, cursor-paginated |
 | `POST` | `/orders/:id/ready` | owner | Mark a `confirmed` order ready |
 | `POST` | `/orders/:id/complete` | owner | Complete a `ready` or `confirmed` order |
@@ -36,15 +35,15 @@ No price is ever stored on a cart line — `GET /cart` resolves every item's cur
 
 Request body: `{fulfillment: "delivery" | "pickup", deliveryAddress?: {house, street, postalCode, city}, saveAddress?}` — `deliveryAddress` is required when `fulfillment` is `"delivery"`, and an empty cart fails with `422`. There is no phone field: the order takes the customer's own phone from the profile mirror, and a delivery order fails with `422` if the customer has none saved. Response: `{orderId, checkoutUrl}`.
 
-`GET /orders/:id` and `POST /orders/:id/cancel` accept either the order's own customer or the owner of the restaurant it belongs to — the only role check is `m.Auth` (any authenticated user), and the command itself branches on `X-User-Role` to pick the right ownership-scoped repository lookup (`FindByIDAndCustomer` vs `FindByIDAndRestaurantOwner`). Neither "doesn't exist" nor "exists but you don't own it" is distinguishable from outside — both return `403 Forbidden`.
+`GET /orders/:id` accepts either the order's own customer or the owner of the restaurant it belongs to — the only role check is `m.Auth` (any authenticated user), and the query itself branches on `X-User-Role` to pick the right ownership-scoped repository lookup (`FindByIDAndCustomer` vs `FindByIDAndRestaurantOwner`). Neither "doesn't exist" nor "exists but you don't own it" is distinguishable from outside — both return `403 Forbidden`.
 
 `GET /orders` returns the caller's own orders (customer), newest first, cursor-paginated: `?cursor=&limit=` (default `limit` 20, max 100). `GET /orders/restaurants/:id` is the owner-facing equivalent, scoped to one restaurant — an owner running multiple restaurants sees only that restaurant's orders, with ownership re-verified server-side rather than trusted from the URL. Both return `{orders: [...], nextCursor?: "..."}` — `nextCursor` is present only when there are more results; pass it back as `?cursor=` to fetch the next page. The cursor is an opaque, forward-only token (encodes the last row's `placedAt`/`id`) — it isn't a page number and can't be decremented.
 
 `POST /orders/:id/ready` (`confirmed → ready`) and `POST /orders/:id/complete` (`confirmed` or `ready` → `completed`) are owner-only. `MarkReady` is optional, not a prerequisite for `Complete` — an order can be completed directly from `confirmed` if the intermediate "ready" step was never recorded. Either returns `409 Conflict` on an invalid transition (e.g. completing an order that's still `pending`).
 
-`POST /orders/:id/cancel` only succeeds while the order is still `pending`. Before cancelling, it re-checks the *real* payment status directly with payment-service (not the local, possibly-stale order status) — if the payment already succeeded there, it returns `409 Conflict` rather than cancelling an order whose money was already captured (this system has no refund mechanism yet). A payment that already failed is still allowed to cancel through. On success it also best-effort cancels the payment at the gateway (failure there is logged, not surfaced — the order stays cancelled regardless).
+There is no cancel endpoint. A `pending` order is waiting on the customer's payment, and a manual cancel would race it: the money could be captured after the order was cancelled, with no refund path. A customer who doesn't want the order just doesn't pay, and the expired payment cancels it through `payment.failed`. Cancelling a `confirmed` order needs a refund, which this system doesn't have yet.
 
-`POST` returns `201 Created` (checkout only); `GET` returns `200 OK`; `PATCH` returns `200 OK`; `DELETE` returns `204 No Content`; the three lifecycle `POST` endpoints (`ready`/`complete`/`cancel`) return `200 OK` with the updated order.
+`POST` returns `201 Created` (checkout only); `GET` returns `200 OK`; `PATCH` returns `200 OK`; `DELETE` returns `204 No Content`; the two lifecycle `POST` endpoints (`ready`/`complete`) return `200 OK` with the updated order.
 
 ## Health — `/healthz`
 
