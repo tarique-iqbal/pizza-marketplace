@@ -16,6 +16,8 @@ import (
 	"order-service/internal/domain/readmodel"
 	apperr "order-service/internal/shared/errors"
 	"order-service/internal/shared/geo"
+
+	"pizza-marketplace/shared/logobs"
 )
 
 type Checkout struct {
@@ -207,8 +209,19 @@ func (cmd *Checkout) Execute(
 		return orderapp.CheckoutResponse{}, fmt.Errorf("failed to create payment: %w", err)
 	}
 
-	newOrder.PaymentID = &paymentResult.PaymentID
-	if err := cmd.orderRepo.Update(ctx, newOrder); err != nil {
+	if err := cmd.orderRepo.SetPaymentID(ctx, orderID, paymentResult.PaymentID); err != nil {
+		if errors.Is(err, order.ErrStatusChanged) {
+			cancelErr := cmd.paymentProvider.CancelPayment(ctx, paymentResult.PaymentID)
+			if cancelErr != nil {
+				logobs.FromContext(ctx).WarnContext(ctx, "failed to cancel payment",
+					"order_id", orderID,
+					"error", cancelErr,
+				)
+			}
+
+			return orderapp.CheckoutResponse{}, fmt.Errorf("%w: %w", err, apperr.ErrConflict)
+		}
+
 		return orderapp.CheckoutResponse{}, fmt.Errorf("failed to record payment id: %w", err)
 	}
 

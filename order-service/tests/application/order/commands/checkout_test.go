@@ -35,9 +35,11 @@ func (f *fakeGeocoder) Geocode(_ context.Context, addr order.Address) (float64, 
 }
 
 type fakePaymentProvider struct {
-	result order.CreatePaymentResult
-	err    error
-	calls  []order.CreatePaymentRequest
+	result    order.CreatePaymentResult
+	err       error
+	calls     []order.CreatePaymentRequest
+	onCreate  func(req order.CreatePaymentRequest)
+	cancelled []string
 }
 
 func (f *fakePaymentProvider) CreatePayment(
@@ -45,10 +47,15 @@ func (f *fakePaymentProvider) CreatePayment(
 	req order.CreatePaymentRequest,
 ) (order.CreatePaymentResult, error) {
 	f.calls = append(f.calls, req)
+	if f.onCreate != nil {
+		f.onCreate(req)
+	}
+
 	return f.result, f.err
 }
 
-func (f *fakePaymentProvider) CancelPayment(_ context.Context, _ string) error {
+func (f *fakePaymentProvider) CancelPayment(_ context.Context, paymentID string) error {
+	f.cancelled = append(f.cancelled, paymentID)
 	return nil
 }
 
@@ -250,6 +257,31 @@ func TestCheckout_PickupHappyPath(t *testing.T) {
 	assert.True(t, seed.payment.calls[0].Amount.Equal(decimal.NewFromFloat(15.00)))
 
 	assert.Equal(t, placedBefore+1, testutil.CounterValue(t, "orders.placed", pickup))
+}
+
+func TestCheckout_OrderCancelledDuringPayment_ReturnsConflict(t *testing.T) {
+	seed := seedCheckout(t, nil)
+	seed.payment.onCreate = func(req order.CreatePaymentRequest) {
+		require.NoError(t, seed.db.Model(&order.Order{}).
+			Where("id = ?", req.OrderID).
+			Update("status", order.StatusCancelled).Error)
+	}
+
+	_, err := seed.checkout.Execute(context.Background(), seed.customer.ID, orderapp.CheckoutRequest{
+		Fulfillment: "pickup",
+	})
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, apperr.ErrConflict)
+	assert.ErrorIs(t, err, order.ErrStatusChanged)
+	assert.Equal(t, []string{"pay_1"}, seed.payment.cancelled, "the orphaned payment must be cancelled")
+
+	require.Len(t, seed.payment.calls, 1)
+	orderRepo := persistence.NewOrderRepository(seed.db)
+	found, err := orderRepo.FindByID(context.Background(), seed.payment.calls[0].OrderID)
+	require.NoError(t, err)
+	assert.Equal(t, order.StatusCancelled, found.Status, "checkout must not revive a cancelled order")
+	assert.Nil(t, found.PaymentID)
 }
 
 func TestCheckout_DeliveryWithoutPhone(t *testing.T) {
