@@ -7,13 +7,12 @@ read-model fresh by consuming restaurant-service's events off RabbitMQ, rather t
 restaurant-service synchronously.
 
 **Current state**: cart, checkout, order tracking (customer and owner), and the full order lifecycle
-(`MarkReady`/`Complete`/`Cancel`) are all fully built, wired, and live. `Checkout` calls payment-service's
+(`MarkReady`/`Complete`) are all fully built, wired, and live. `Checkout` calls payment-service's
 `CreatePayment` over gRPC (through a circuit-breaker decorator) and returns a real Mollie checkout URL.
 The worker consumes payment-service's `payment.succeeded`/`payment.failed` events and calls
 `Order.Confirm()`/`Cancel()` accordingly, publishing `order.confirmed` via its own outbox once
-confirmed — closing the full checkout→payment→confirmation loop. `Cancel` additionally calls
-payment-service's `GetPaymentStatus` synchronously to guard against cancelling an order whose payment
-already succeeded.
+confirmed — closing the full checkout→payment→confirmation loop. There is no cancel endpoint: a `pending`
+order ends only through its payment outcome.
 
 ## Service context
 
@@ -29,7 +28,7 @@ flowchart LR
         W["cmd/worker\nconsumer + outbox relay"]
     end
 
-    API -- "gRPC CreatePayment,\nCancelPayment,\nGetPaymentStatus" --> PSG["payment-service"]
+    API -- "gRPC CreatePayment" --> PSG["payment-service"]
     W -- "order.confirmed" --> NS["notification-service"]
     W -- "order.address_saved" --> CSO["customer-service"]
 ```
@@ -56,7 +55,7 @@ internal/application/cart            → schema.go (request/response DTOs), comm
 internal/application/order           → schema.go (Checkout/OrderResponse DTOs), events.go
                                         (OrderConfirmedPayload), dispatch.go (DispatchEventsTx/Enricher),
                                         cursor.go (keyset pagination codec), mapper.go (ToOrderResponse),
-                                        commands/{Checkout,MarkReady,Complete,Cancel},
+                                        commands/{Checkout,MarkReady,Complete},
                                         queries/{GetOrder,ListMyOrders,ListRestaurantOrders},
                                         handlers/{PaymentSucceededHandler,PaymentFailedHandler}
 internal/application/readmodel       → one handler per consumed event: UpsertRestaurant, UpdateRestaurant,
@@ -125,7 +124,7 @@ type Order struct {
 func (o *Order) Confirm() error   // pending -> confirmed; raises OrderConfirmed
 func (o *Order) MarkReady() error // confirmed -> ready
 func (o *Order) Complete() error  // ready -> completed
-func (o *Order) Cancel() error    // pending/confirmed -> cancelled (too late once ready); no domain event
+func (o *Order) Cancel() error    // pending -> cancelled, called by PaymentFailedHandler; no domain event
 ```
 
 **No separate `preparing` stage** — this was in the original design (`confirmed → preparing → ready`, with its
@@ -299,13 +298,13 @@ event is `order.address_saved`, raised when the request has `saveAddress` set on
 treat `order.ErrInvalidStatusTransition` as an idempotent no-op, since Mollie retries its webhook for up to
 ~26h and RabbitMQ redelivery must never double-confirm/double-cancel an order.
 
-## Order tracking, lifecycle, and Cancel
+## Order tracking and lifecycle
 
 ```mermaid
 stateDiagram-v2
     [*] --> pending: Checkout
     pending --> confirmed: payment.succeeded
-    pending --> cancelled: payment.failed or Cancel
+    pending --> cancelled: payment.failed
     confirmed --> ready: MarkReady (optional)
     confirmed --> completed: Complete
     ready --> completed: Complete
@@ -313,14 +312,14 @@ stateDiagram-v2
     cancelled --> [*]
 ```
 
-`GetOrder`/`ListMyOrders`/`ListRestaurantOrders`/`MarkReady`/`Complete`/`Cancel`
+`GetOrder`/`ListMyOrders`/`ListRestaurantOrders`/`MarkReady`/`Complete`
 (`internal/application/order/{queries,commands}/`) are the **customer-or-owner** and **owner-only**
 routes beyond checkout. None touch a transaction — each is a single repository call plus
 (for the mutating ones) a single `Update` — so all are tested against `tests/testutil.MockOrderRepository`
 rather than real Postgres.
 
 **Ownership is always re-verified server-side, never trusted from a path parameter or JWT claim alone.**
-`GetOrder`/`Cancel` branch on `X-User-Role`: `owner` uses `FindByIDAndRestaurantOwner`, anything else uses
+`GetOrder` branches on `X-User-Role`: `owner` uses `FindByIDAndRestaurantOwner`, anything else uses
 `FindByIDAndCustomer`. Both return `apperr.ErrNotFound` on a miss (verified directly against this service's
 own persistence code — a real divergence from restaurant-service's `(nil, nil)` convention for the
 equivalent lookup), which the query/command translates to `403 Forbidden` — "doesn't exist" and "exists but
@@ -338,25 +337,15 @@ restaurant, with ownership re-checked in the same query rather than trusted from
 
 **`Complete()` accepts both `confirmed` and `ready`** — `MarkReady` is an optional milestone, not a hard
 prerequisite, since a real order can be delivered without ever passing through the intermediate "ready"
-status. `Cancel()` only accepts `pending` — cancelling a `confirmed` (already-paid) order would need a
-refund, which this system has no mechanism for.
+status.
 
-**`Cancel` re-checks the real payment status with payment-service before proceeding, because the local
-order status can be stale.** order-service only learns a payment outcome by consuming
-`payment.succeeded`/`payment.failed`, so a cancel request can race a payment that already succeeded at
-payment-service but hasn't been consumed by this service's worker yet. `Cancel` calls
-`PaymentProvider.GetPaymentStatus` and blocks with `409 Conflict` only when the payment already
-`succeeded` — a `failed` payment is allowed to proceed, since that reaches the same `cancelled` end state
-`PaymentFailedHandler` would reach anyway once it catches up. This narrows the race window from the
-worker's full consumption lag down to a single request's round trip; it does not eliminate it — closing it
-completely would need a distributed lock against payment-service's own state, which is out of scope. The
-post-cancel gateway `CancelPayment` call stays best-effort (logged on failure, never propagated) — the
-order's own cancellation has already committed by that point.
-
-**`GetPaymentStatus` is payment-service's third gRPC method**, the one this check calls —
-`payment.proto` defines `rpc GetPaymentStatus(GetPaymentStatusRequest) returns (GetPaymentStatusResponse)`,
-backed by `queries.GetPaymentStatus` in payment-service's `queries/` package (kept separate from
-`commands/`), which wraps a plain `PaymentRepository.FindByID`.
+**There is no cancel endpoint, for customers or owners.** A `pending` order is waiting on the customer's
+payment, and a manual cancel would race it: order-service only learns a payment outcome by consuming
+`payment.succeeded`/`payment.failed`, so the money could be captured after the order was cancelled, and
+this system has no refund path. A `pending` order is cancelled only by `PaymentFailedHandler`; a customer who
+doesn't want the order just doesn't pay. Cancelling a `confirmed` order would need a refund.
+`PaymentProvider.CancelPayment`/`GetPaymentStatus` are implemented by the gRPC client and circuit breaker,
+but nothing in this service calls them.
 
 ## Migrations
 
@@ -374,7 +363,7 @@ Same shape as restaurant-service: `tests/` mirrors `internal/`, integration-styl
 `compose.test.yaml` (`pg-order-test`, `migrate-order-test`, `order-test`), `tests/testutil/db.go` +
 `TruncateTables`, `tests/infrastructure/db/fixtures/*.go` for seed data. Application-layer commands/queries
 that don't need real transactional behavior (`AddItem`, `UpdateItemQuantity`, `RemoveItem`, `GetCart`,
-`GetOrder`, `ListMyOrders`, `ListRestaurantOrders`, `MarkReady`, `Complete`, `Cancel`) use
+`GetOrder`, `ListMyOrders`, `ListRestaurantOrders`, `MarkReady`, `Complete`) use
 `tests/testutil.Mock*Repository` fakes — `MockOrderRepository` also records each list call's cursor/limit
 so the keyset pagination logic (limit+1/trim/next-cursor) is verifiable without a real database; any
 command/handler using `db.Transaction`/`WithTx` (`Checkout`, `PaymentSucceededHandler`,

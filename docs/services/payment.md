@@ -211,9 +211,8 @@ type PaymentSucceededPayload struct {
 order-service consumes both: its worker's `PaymentSucceededHandler`/`PaymentFailedHandler` call
 `Order.Confirm()`/`Order.Cancel()` in response, and its `Checkout` command calls `CreatePayment` over gRPC
 (via a circuit-breaker-wrapped client) to get the checkout URL in the first place — see order-service's own
-`CLAUDE.md` for that side. order-service's `Cancel` command also calls `GetPaymentStatus` synchronously
-before cancelling an order, since it only learns outcomes asynchronously and its local order status can be
-briefly stale relative to this service's true state.
+`CLAUDE.md` for that side. order-service's client also implements `CancelPayment`/`GetPaymentStatus`, but
+nothing in order-service calls them.
 
 ## gRPC contract
 
