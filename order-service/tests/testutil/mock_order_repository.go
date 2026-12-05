@@ -17,6 +17,9 @@ type MockOrderRepository struct {
 	Updated   []order.Order
 	UpdateErr error
 
+	Transitioned  []TransitionCall
+	TransitionErr error
+
 	SetPaymentIDCalls []SetPaymentIDCall
 	SetPaymentIDErr   error
 
@@ -37,6 +40,11 @@ type MockOrderRepository struct {
 	ListByRestaurantResult []order.Order
 	ListByRestaurantErr    error
 	ListByRestaurantCalls  []ListByRestaurantCall
+}
+
+type TransitionCall struct {
+	Order order.Order
+	From  order.OrderStatus
 }
 
 type SetPaymentIDCall struct {
@@ -71,6 +79,11 @@ func (m *MockOrderRepository) Create(_ context.Context, o *order.Order) error {
 func (m *MockOrderRepository) Update(_ context.Context, o *order.Order) error {
 	m.Updated = append(m.Updated, *o)
 	return m.UpdateErr
+}
+
+func (m *MockOrderRepository) Transition(_ context.Context, o *order.Order, from order.OrderStatus) error {
+	m.Transitioned = append(m.Transitioned, TransitionCall{Order: *o, From: from})
+	return m.TransitionErr
 }
 
 func (m *MockOrderRepository) SetPaymentID(_ context.Context, id uuid.UUID, paymentID string) error {

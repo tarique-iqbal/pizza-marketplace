@@ -177,6 +177,57 @@ func TestOrderRepository_Update(t *testing.T) {
 	require.NotNil(t, found.ConfirmedAt)
 }
 
+func TestOrderRepository_Transition(t *testing.T) {
+	repo, _, orders := setupOrderRepo(t)
+	target := orders[0]
+	from := target.Status
+
+	require.NoError(t, target.Confirm())
+	require.NoError(t, repo.Transition(context.Background(), &target, from))
+
+	found, err := repo.FindByID(context.Background(), target.ID)
+	require.NoError(t, err)
+	assert.Equal(t, order.StatusConfirmed, found.Status)
+	require.NotNil(t, found.ConfirmedAt)
+}
+
+func TestOrderRepository_Transition_StaleFrom_ReturnsStatusChanged(t *testing.T) {
+	repo, _, orders := setupOrderRepo(t)
+	db := testutil.DB(t)
+	require.NoError(t, db.DB.Model(&order.Order{}).
+		Where("id = ?", orders[0].ID).
+		Update("status", order.StatusCancelled).Error)
+	stale := orders[0]
+	from := stale.Status
+
+	require.NoError(t, stale.Confirm())
+	err := repo.Transition(context.Background(), &stale, from)
+
+	assert.ErrorIs(t, err, order.ErrStatusChanged)
+	found, err := repo.FindByID(context.Background(), stale.ID)
+	require.NoError(t, err)
+	assert.Equal(t, order.StatusCancelled, found.Status, "a stale writer must not overwrite the status")
+	assert.Nil(t, found.ConfirmedAt)
+}
+
+func TestOrderRepository_Transition_KeepsColumnsItDoesNotOwn(t *testing.T) {
+	repo, _, orders := setupOrderRepo(t)
+	require.NoError(t, repo.SetPaymentID(context.Background(), orders[0].ID, "pay_123"))
+	stale := orders[0]
+	from := stale.Status
+	stale.ContactEmail = "stale@example.com"
+
+	require.NoError(t, stale.Confirm())
+	require.NoError(t, repo.Transition(context.Background(), &stale, from))
+
+	found, err := repo.FindByID(context.Background(), stale.ID)
+	require.NoError(t, err)
+	assert.Equal(t, order.StatusConfirmed, found.Status)
+	require.NotNil(t, found.PaymentID, "a status change must not clear a payment ID it never read")
+	assert.Equal(t, "pay_123", *found.PaymentID)
+	assert.Equal(t, orders[0].ContactEmail, found.ContactEmail)
+}
+
 func TestOrderRepository_SetPaymentID_Pending(t *testing.T) {
 	repo, _, orders := setupOrderRepo(t)
 

@@ -33,6 +33,26 @@ func (r *OrderRepository) Update(ctx context.Context, o *order.Order) error {
 	return r.db.WithContext(ctx).Omit(clause.Associations).Save(o).Error
 }
 
+func (r *OrderRepository) Transition(ctx context.Context, o *order.Order, from order.OrderStatus) error {
+	res := r.db.WithContext(ctx).Model(&order.Order{}).
+		Where("id = ? AND status = ?", o.ID, from).
+		Updates(map[string]any{
+			"status":       o.Status,
+			"confirmed_at": o.ConfirmedAt,
+			"ready_at":     o.ReadyAt,
+			"completed_at": o.CompletedAt,
+			"cancelled_at": o.CancelledAt,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return order.ErrStatusChanged
+	}
+
+	return nil
+}
+
 func (r *OrderRepository) SetPaymentID(ctx context.Context, id uuid.UUID, paymentID string) error {
 	res := r.db.WithContext(ctx).Model(&order.Order{}).
 		Where("id = ? AND status = ?", id, order.StatusPending).
