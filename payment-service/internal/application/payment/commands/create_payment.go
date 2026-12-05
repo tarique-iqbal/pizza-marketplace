@@ -42,8 +42,13 @@ func (cmd *CreatePayment) Execute(
 		return cmd.handleExisting(ctx, existing, req)
 	}
 
+	id, err := uuid.NewV7()
+	if err != nil {
+		return paymentapp.CreatePaymentResponse{}, fmt.Errorf("failed to generate payment id: %w", err)
+	}
+
 	p := payment.NewPayment(
-		uuid.Must(uuid.NewV7()),
+		id,
 		req.SubjectID,
 		req.RestaurantID,
 		req.CustomerID,
