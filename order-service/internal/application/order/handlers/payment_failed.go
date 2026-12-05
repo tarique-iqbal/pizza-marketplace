@@ -42,6 +42,7 @@ func (h *PaymentFailedHandler) Handle(ctx context.Context, evt readmodel.EventPa
 			return fmt.Errorf("failed to find order: %w", err)
 		}
 
+		from := ord.Status
 		if err := ord.Cancel(); err != nil {
 			if errors.Is(err, order.ErrInvalidStatusTransition) {
 				logobs.FromContext(ctx).WarnContext(ctx,
@@ -54,8 +55,16 @@ func (h *PaymentFailedHandler) Handle(ctx context.Context, evt readmodel.EventPa
 			return fmt.Errorf("failed to cancel order: %w", err)
 		}
 
-		if err := orderRepo.Update(ctx, ord); err != nil {
-			return err
+		if err := orderRepo.Transition(ctx, ord, from); err != nil {
+			if errors.Is(err, order.ErrStatusChanged) {
+				logobs.FromContext(ctx).WarnContext(ctx,
+					"payment.failed no-op, order status changed concurrently",
+					"order_id", ord.ID,
+				)
+				return nil
+			}
+
+			return fmt.Errorf("failed to update order: %w", err)
 		}
 
 		cancelled = true

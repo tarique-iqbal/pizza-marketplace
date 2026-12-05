@@ -62,20 +62,28 @@ func (h *PaymentSucceededHandler) Handle(ctx context.Context, evt readmodel.Even
 			return fmt.Errorf("failed to find order: %w", err)
 		}
 
+		from := ord.Status
 		if err := ord.Confirm(); err != nil {
 			if errors.Is(err, order.ErrInvalidStatusTransition) {
-				logobs.FromContext(ctx).WarnContext(ctx,
-					"payment.succeeded no-op, order already confirmed or terminal",
-					"order_id", ord.ID,
-				)
+				logSucceededNoOp(ctx, ord.ID, ord.Status)
 				return nil
 			}
 
 			return fmt.Errorf("failed to confirm order: %w", err)
 		}
 
-		if err := orderRepo.Update(ctx, ord); err != nil {
-			return fmt.Errorf("failed to update order: %w", err)
+		if err := orderRepo.Transition(ctx, ord, from); err != nil {
+			if !errors.Is(err, order.ErrStatusChanged) {
+				return fmt.Errorf("failed to update order: %w", err)
+			}
+
+			current, err := orderRepo.FindByID(ctx, ord.ID)
+			if err != nil {
+				return fmt.Errorf("failed to find order: %w", err)
+			}
+
+			logSucceededNoOp(ctx, ord.ID, current.Status)
+			return nil
 		}
 
 		restaurant, err := h.restaurantRepo.FindByID(ctx, ord.RestaurantID)
@@ -122,4 +130,20 @@ func (h *PaymentSucceededHandler) enrichConfirmed(
 
 		return orderapp.NewOrderConfirmedPayload(confirmed, ord, restaurantName, ownerEmail, items), true
 	}
+}
+
+func logSucceededNoOp(ctx context.Context, orderID uuid.UUID, status order.OrderStatus) {
+	logger := logobs.FromContext(ctx)
+
+	if status == order.StatusCancelled {
+		logger.ErrorContext(ctx, "payment succeeded for a cancelled order, needs a refund",
+			"order_id", orderID,
+		)
+		return
+	}
+
+	logger.WarnContext(ctx, "payment.succeeded no-op, order already confirmed or terminal",
+		"order_id", orderID,
+		"status", status,
+	)
 }

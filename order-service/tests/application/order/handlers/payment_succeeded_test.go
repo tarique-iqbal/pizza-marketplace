@@ -75,7 +75,11 @@ func seedPendingOrder(t *testing.T) (*testutil.TestDB, readmodel.Restaurant, *or
 	return db, restaurant, ord
 }
 
-func newPaymentEventPayload(t *testing.T, eventName, subjectType string, orderID uuid.UUID) readmodel.EventPayload {
+func newPaymentEventPayload(
+	t *testing.T,
+	eventName, subjectType string,
+	orderID uuid.UUID,
+) readmodel.EventPayload {
 	t.Helper()
 
 	body, err := json.Marshal(map[string]any{
@@ -100,6 +104,31 @@ func firstOutboxEvent(t *testing.T, db *gorm.DB, aggregateID uuid.UUID, eventNam
 	require.NoError(t, err)
 
 	return found
+}
+
+type racingOrderRepo struct {
+	order.OrderRepository
+	db     *gorm.DB
+	winner order.OrderStatus
+}
+
+func (r *racingOrderRepo) WithTx(tx *gorm.DB) order.OrderRepository {
+	return &racingOrderRepo{OrderRepository: r.OrderRepository.WithTx(tx), db: tx, winner: r.winner}
+}
+
+func (r *racingOrderRepo) FindByID(ctx context.Context, id uuid.UUID) (*order.Order, error) {
+	found, err := r.OrderRepository.FindByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	err = r.db.WithContext(ctx).Model(&order.Order{}).Where("id = ?", id).Update("status", r.winner).Error
+
+	return found, err
+}
+
+func newRacingOrderRepo(db *gorm.DB, winner order.OrderStatus) *racingOrderRepo {
+	return &racingOrderRepo{OrderRepository: persistence.NewOrderRepository(db), db: db, winner: winner}
 }
 
 func newPaymentSucceededHandler(db *gorm.DB) *handlers.PaymentSucceededHandler {
@@ -173,4 +202,27 @@ func TestPaymentSucceededHandler_Handle_IgnoresNonOrderSubject(t *testing.T) {
 	updated, err := persistence.NewOrderRepository(db.DB).FindByID(context.Background(), ord.ID)
 	require.NoError(t, err)
 	assert.Equal(t, order.StatusPending, updated.Status)
+}
+
+func TestPaymentSucceededHandler_Handle_LosesRace_NoOutboxNoMetric(t *testing.T) {
+	db, _, ord := seedPendingOrder(t)
+	h := handlers.NewPaymentSucceededHandler(
+		db.DB,
+		newRacingOrderRepo(db.DB, order.StatusConfirmed),
+		persistence.NewOutboxRepository(db.DB),
+		persistence.NewRestaurantRepository(db.DB),
+	)
+	confirmedBefore := testutil.CounterValue(t, "orders.confirmed")
+
+	err := h.Handle(context.Background(), newPaymentEventPayload(t, "payment.succeeded", "order", ord.ID))
+	require.NoError(t, err)
+
+	var events []outbox.OutboxEvent
+	require.NoError(t, db.DB.Where("aggregate_id = ?", ord.ID).Find(&events).Error)
+	assert.Empty(t, events, "the losing confirm must not write a second order.confirmed")
+	assert.Equal(t, confirmedBefore, testutil.CounterValue(t, "orders.confirmed"))
+
+	updated, err := persistence.NewOrderRepository(db.DB).FindByID(context.Background(), ord.ID)
+	require.NoError(t, err)
+	assert.Equal(t, order.StatusConfirmed, updated.Status)
 }

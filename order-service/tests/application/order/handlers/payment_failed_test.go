@@ -64,3 +64,18 @@ func TestPaymentFailedHandler_Handle_IgnoresNonOrderSubject(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, order.StatusPending, updated.Status)
 }
+
+func TestPaymentFailedHandler_Handle_LosesRace_KeepsWinnerStatus(t *testing.T) {
+	db, _, ord := seedPendingOrder(t)
+	h := handlers.NewPaymentFailedHandler(db.DB, newRacingOrderRepo(db.DB, order.StatusConfirmed))
+	cancelledBefore := testutil.CounterValue(t, "orders.cancelled", paymentFailedSource)
+
+	err := h.Handle(context.Background(), newPaymentEventPayload(t, "payment.failed", "order", ord.ID))
+	require.NoError(t, err)
+
+	updated, err := persistence.NewOrderRepository(db.DB).FindByID(context.Background(), ord.ID)
+	require.NoError(t, err)
+	assert.Equal(t, order.StatusConfirmed, updated.Status, "a stale cancel must not overwrite the winner")
+	assert.Nil(t, updated.CancelledAt)
+	assert.Equal(t, cancelledBefore, testutil.CounterValue(t, "orders.cancelled", paymentFailedSource))
+}
