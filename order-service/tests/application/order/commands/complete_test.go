@@ -32,8 +32,9 @@ func TestComplete_Success(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, order.StatusCompleted, res.Status)
-	require.Len(t, repo.Updated, 1)
-	assert.Equal(t, order.StatusCompleted, repo.Updated[0].Status)
+	require.Len(t, repo.Transitioned, 1)
+	assert.Equal(t, order.StatusCompleted, repo.Transitioned[0].Order.Status)
+	assert.Equal(t, order.StatusReady, repo.Transitioned[0].From)
 	assert.Equal(t, completedBefore+1, testutil.CounterValue(t, "orders.completed", delivery))
 
 	durations, seconds := testutil.HistogramCountAndSum(t, "order.completion.duration", delivery)
@@ -79,9 +80,36 @@ func TestComplete_InvalidTransition_ReturnsConflict(t *testing.T) {
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, apperr.ErrConflict)
-	assert.Empty(t, repo.Updated)
+	assert.Empty(t, repo.Transitioned)
 	assert.Equal(t, completedBefore, testutil.CounterValue(t, "orders.completed"))
 
 	durations, _ := testutil.HistogramCountAndSum(t, "order.completion.duration")
+	assert.Equal(t, durationsBefore, durations)
+}
+
+func TestComplete_ConcurrentStatusChange_ReturnsConflictWithoutMetrics(t *testing.T) {
+	ord := &order.Order{
+		ID: testutil.MustNewID(), Status: order.StatusConfirmed, Fulfillment: order.FulfillmentPickup,
+		Subtotal: decimal.NewFromInt(10), Total: decimal.NewFromInt(10), Currency: "EUR",
+		PlacedAt: time.Now().UTC().Add(-10 * time.Minute),
+	}
+	repo := &testutil.MockOrderRepository{
+		FindByIDAndRestaurantOwnerResult: ord,
+		TransitionErr:                    order.ErrStatusChanged,
+	}
+	cmd := commands.NewComplete(repo)
+	pickup := attribute.String("fulfillment", "pickup")
+	completedBefore := testutil.CounterValue(t, "orders.completed", pickup)
+	durationsBefore, _ := testutil.HistogramCountAndSum(t, "order.completion.duration", pickup)
+
+	_, err := cmd.Execute(context.Background(), ord.ID, testutil.MustNewID())
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, apperr.ErrConflict)
+	assert.ErrorIs(t, err, order.ErrStatusChanged)
+	assert.Equal(t, completedBefore, testutil.CounterValue(t, "orders.completed", pickup),
+		"a lost race must not count the order as completed")
+
+	durations, _ := testutil.HistogramCountAndSum(t, "order.completion.duration", pickup)
 	assert.Equal(t, durationsBefore, durations)
 }

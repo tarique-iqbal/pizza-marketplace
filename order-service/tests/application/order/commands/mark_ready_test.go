@@ -26,8 +26,9 @@ func TestMarkReady_Success(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, order.StatusReady, res.Status)
-	require.Len(t, repo.Updated, 1)
-	assert.Equal(t, order.StatusReady, repo.Updated[0].Status)
+	require.Len(t, repo.Transitioned, 1)
+	assert.Equal(t, order.StatusReady, repo.Transitioned[0].Order.Status)
+	assert.Equal(t, order.StatusConfirmed, repo.Transitioned[0].From)
 }
 
 func TestMarkReady_NotOwner_ReturnsForbidden(t *testing.T) {
@@ -52,5 +53,23 @@ func TestMarkReady_InvalidTransition_ReturnsConflict(t *testing.T) {
 
 	require.Error(t, err)
 	assert.ErrorIs(t, err, apperr.ErrConflict)
-	assert.Empty(t, repo.Updated, "must not update on an invalid transition")
+	assert.Empty(t, repo.Transitioned, "must not update on an invalid transition")
+}
+
+func TestMarkReady_ConcurrentStatusChange_ReturnsConflict(t *testing.T) {
+	ord := &order.Order{
+		ID: testutil.MustNewID(), Status: order.StatusConfirmed,
+		Subtotal: decimal.NewFromInt(10), Total: decimal.NewFromInt(10), Currency: "EUR",
+	}
+	repo := &testutil.MockOrderRepository{
+		FindByIDAndRestaurantOwnerResult: ord,
+		TransitionErr:                    order.ErrStatusChanged,
+	}
+	cmd := commands.NewMarkReady(repo)
+
+	_, err := cmd.Execute(context.Background(), ord.ID, testutil.MustNewID())
+
+	require.Error(t, err)
+	assert.ErrorIs(t, err, apperr.ErrConflict)
+	assert.ErrorIs(t, err, order.ErrStatusChanged)
 }

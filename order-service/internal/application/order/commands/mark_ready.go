@@ -33,11 +33,16 @@ func (cmd *MarkReady) Execute(
 		return orderapp.OrderResponse{}, fmt.Errorf("failed to find order: %w", err)
 	}
 
+	from := ord.Status
 	if err := ord.MarkReady(); err != nil {
 		return orderapp.OrderResponse{}, fmt.Errorf("%w: %w", err, apperr.ErrConflict)
 	}
 
-	if err := cmd.orderRepo.Update(ctx, ord); err != nil {
+	if err := cmd.orderRepo.Transition(ctx, ord, from); err != nil {
+		if errors.Is(err, order.ErrStatusChanged) {
+			return orderapp.OrderResponse{}, fmt.Errorf("%w: %w", err, apperr.ErrConflict)
+		}
+
 		return orderapp.OrderResponse{}, fmt.Errorf("failed to update order: %w", err)
 	}
 
