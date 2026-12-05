@@ -14,9 +14,6 @@ type MockOrderRepository struct {
 	Created   []order.Order
 	CreateErr error
 
-	Updated   []order.Order
-	UpdateErr error
-
 	Transitioned  []TransitionCall
 	TransitionErr error
 
@@ -74,11 +71,6 @@ func (m *MockOrderRepository) WithTx(_ *gorm.DB) order.OrderRepository {
 func (m *MockOrderRepository) Create(_ context.Context, o *order.Order) error {
 	m.Created = append(m.Created, *o)
 	return m.CreateErr
-}
-
-func (m *MockOrderRepository) Update(_ context.Context, o *order.Order) error {
-	m.Updated = append(m.Updated, *o)
-	return m.UpdateErr
 }
 
 func (m *MockOrderRepository) Transition(_ context.Context, o *order.Order, from order.OrderStatus) error {

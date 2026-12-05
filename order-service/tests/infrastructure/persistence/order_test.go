@@ -164,19 +164,6 @@ func TestOrderRepository_ListByCustomer_KeysetPagination(t *testing.T) {
 	assert.False(t, seen[page3[0].ID])
 }
 
-func TestOrderRepository_Update(t *testing.T) {
-	repo, _, orders := setupOrderRepo(t)
-	target := orders[0]
-
-	require.NoError(t, target.Confirm())
-	require.NoError(t, repo.Update(context.Background(), &target))
-
-	found, err := repo.FindByID(context.Background(), target.ID)
-	require.NoError(t, err)
-	assert.Equal(t, order.StatusConfirmed, found.Status)
-	require.NotNil(t, found.ConfirmedAt)
-}
-
 func TestOrderRepository_Transition(t *testing.T) {
 	repo, _, orders := setupOrderRepo(t)
 	target := orders[0]

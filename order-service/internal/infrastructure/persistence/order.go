@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
 	"order-service/internal/domain/order"
 	apperr "order-service/internal/shared/errors"
@@ -27,10 +26,6 @@ func (r *OrderRepository) WithTx(tx *gorm.DB) order.OrderRepository {
 
 func (r *OrderRepository) Create(ctx context.Context, o *order.Order) error {
 	return r.db.WithContext(ctx).Create(o).Error
-}
-
-func (r *OrderRepository) Update(ctx context.Context, o *order.Order) error {
-	return r.db.WithContext(ctx).Omit(clause.Associations).Save(o).Error
 }
 
 func (r *OrderRepository) Transition(ctx context.Context, o *order.Order, from order.OrderStatus) error {
