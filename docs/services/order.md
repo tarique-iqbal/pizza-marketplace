@@ -296,10 +296,21 @@ the raw client is what `APIContainer.Close()` closes.
 Mollie's webhook goes to payment-service, not here. The worker's `Exchanges["payment.events"]` binding
 consumes `payment.succeeded`/`payment.failed`; `PaymentSucceededHandler`/`PaymentFailedHandler`
 (`internal/application/order/handlers/`) load the order by the event's `subject_id`, call `Order.Confirm()`/
-`Cancel()`, and (on confirm) dispatch `order.confirmed` via `orderapp.DispatchEventsTx`. `Checkout` raises no `order.placed`; its only
-event is `order.address_saved`, raised when the request has `saveAddress` set on a delivery order. Both handlers
-treat `order.ErrInvalidStatusTransition` as an idempotent no-op, since Mollie retries its webhook for up to
-~26h and RabbitMQ redelivery must never double-confirm/double-cancel an order.
+`Cancel()`, and (on confirm) dispatch `order.confirmed` via `orderapp.DispatchEventsTx`. `Checkout` raises no
+`order.placed`; its only event is `order.address_saved`, raised when the request has `saveAddress` set on a
+delivery order. Both handlers treat `order.ErrInvalidStatusTransition` as an idempotent no-op, since Mollie
+retries its webhook for up to ~26h and RabbitMQ redelivery must never double-confirm/double-cancel an order. A
+concurrent duplicate that passes that check loses the status compare-and-set below instead, so it writes no
+second `order.confirmed` outbox row. `payment.succeeded` for an order that is already `cancelled` logs at
+`ERROR`: the customer paid for a cancelled order and needs a refund, which this system can't issue yet.
+
+**Every status change is a compare-and-set.** `OrderRepository.Transition(ctx, o, from)` writes only `status`
+and the 4 status timestamps, `WHERE id = ? AND status = from`; 0 rows returns `order.ErrStatusChanged`.
+Callers take `from := ord.Status` before calling the domain method. There is no full-row order update: a stale
+writer can't revert a status (e.g. `MarkReady` after `Complete`) or overwrite a column it never read, like
+`payment_id`. `MarkReady`/`Complete` return `409` when they lose; the payment handlers treat a loss as a
+no-op, and their transaction writes no outbox row and records no metric. `SetPaymentID` and the sweeper's
+`CancelUnpaid` follow the same rule.
 
 ## Order tracking and lifecycle
 
@@ -318,7 +329,7 @@ stateDiagram-v2
 `GetOrder`/`ListMyOrders`/`ListRestaurantOrders`/`MarkReady`/`Complete`
 (`internal/application/order/{queries,commands}/`) are the **customer-or-owner** and **owner-only**
 routes beyond checkout. None touch a transaction — each is a single repository call plus
-(for the mutating ones) a single `Update` — so all are tested against `tests/testutil.MockOrderRepository`
+(for the mutating ones) a single `Transition` — so all are tested against `tests/testutil.MockOrderRepository`
 rather than real Postgres.
 
 **Ownership is always re-verified server-side, never trusted from a path parameter or JWT claim alone.**
