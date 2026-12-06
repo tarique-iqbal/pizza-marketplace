@@ -13,6 +13,7 @@ Follows **Domain-Driven Design** and **Clean Architecture** principles, structur
 - [Environment variables](#environment-variables)
 - [API routes](#api-routes)
 - [Service documentation](#service-documentation)
+- [Design documentation](#design-documentation)
 - [Event flow](#event-flow)
 - [Project structure](#project-structure)
 - [Roadmap Ahead](#roadmap-ahead)
@@ -60,7 +61,7 @@ Each service owns its data store. There is no shared database. See the
 | `customer-service` | Customer profile (phone) and saved delivery addresses | JWT-protected, authenticated user |
 | `notification-service` | Notifications via channel adapters — email today (background worker) | — |
 
-`identity-service`, `restaurant-service`, `search-service`, `order-service`, `payment-service`, and `customer-service` each also run a `cmd/worker` process (outbox relay / event consumer) alongside their API — not separate services. Each service's worker (`identity-worker`, `restaurant-worker`, `search-worker`, `order-worker`, `payment-worker`, `customer-worker`) gets its own container in `compose.yaml` and runs by default in dev — without them, no outbox event ever leaves identity-service/restaurant-service/order-service/payment-service/customer-service, and the search index stays permanently empty, respectively. Without `customer-worker`, no customer profile is ever created and no saved address is ever stored. `payment-worker` is the exception among these: it has no inbound consumer, it only relays payment-service's own outbox.
+`identity-service`, `restaurant-service`, `search-service`, `order-service`, `payment-service`, and `customer-service` each also run a `cmd/worker` process (outbox relay / event consumer) alongside their API — not separate services. Each service's worker (`identity-worker`, `restaurant-worker`, `search-worker`, `order-worker`, `payment-worker`, `customer-worker`) gets its own container in `compose.yaml` and runs by default in dev — without them, no outbox event ever leaves identity-service/restaurant-service/order-service/payment-service/customer-service, and the search index stays permanently empty, respectively. Without `customer-worker`, no customer profile is ever created and no saved address is ever stored. `payment-worker` is the exception among these: it has no inbound consumer, it only relays payment-service's own outbox. `order-worker` also runs an unpaid-order sweeper.
 
 All services are behind Traefik and not directly reachable from outside the Docker network.
 
@@ -69,14 +70,19 @@ All services are behind Traefik and not directly reachable from outside the Dock
 
 | Layer | Technology |
 |---|---|
-| Language | Go |
+| Language | Go 1.26 |
 | HTTP framework | Gin |
+| ORM · migrations | GORM · golang-migrate |
+| Service-to-service RPC | gRPC (order-service → payment-service) |
+| Payment gateway | Mollie |
 | Message broker | RabbitMQ 3 |
 | Relational DB | PostgreSQL 17 |
 | Cache | Redis 7 |
 | Search engine | Elasticsearch 8.9 |
 | API gateway | Traefik v3 |
+| Observability | OpenTelemetry · Grafana · Prometheus · Loki · Tempo |
 | Containerisation | Docker · Docker Compose |
+| CI | GitHub Actions |
 
 
 ## Getting started
@@ -85,7 +91,7 @@ All services are behind Traefik and not directly reachable from outside the Dock
 
 - [Docker](https://docs.docker.com/get-docker/) ≥ 29.4
 - [Docker Compose](https://docs.docker.com/compose/) ≥ 2.34
-- [Go](https://go.dev/dl/) ≥ 1.24
+- [Go](https://go.dev/dl/) ≥ 1.26
 
 ### Run with Docker Compose
 
@@ -124,6 +130,26 @@ To also remove volumes (wipes all data):
 docker compose down -v
 ```
 
+The root `Makefile` wraps these (`make up`, `make down`, `make down-v`).
+
+### Observability stack
+
+Every API and worker exports traces, metrics and logs over OpenTelemetry to a Collector, which feeds Tempo, Prometheus and Loki; Grafana shows them with provisioned dashboards and alert rules. A request and the events it raises form one trace, and its log lines carry the same trace ID.
+
+```bash
+docker compose -f compose.observability.yaml up -d     # Grafana at http://localhost:3000
+```
+
+[Observability](docs/observability.md) covers how it behaves and how it's built: what each signal answers, how one order shows up across traces, metrics and logs, how trace context crosses the outbox and RabbitMQ, and what happens when the stack is down.
+
+### Run the tests
+
+```bash
+make test
+```
+
+CI (GitHub Actions) runs the tests of each changed service on every push and pull request to `main`.
+
 
 ## Environment variables
 
@@ -155,9 +181,16 @@ Architecture, domain model, and design decisions for each implemented service:
 - [Customer service](docs/services/customer.md)
 
 
+## Design documentation
+
+- [Architecture](docs/architecture.md)
+- [Worker lifecycle](docs/worker-lifecycle.md)
+- [Observability](docs/observability.md)
+
+
 ## Event flow
 
-Events are published to RabbitMQ and consumed asynchronously. `identity-service`, `restaurant-service`, `order-service`, `payment-service`, and `customer-service` all use the transactional outbox pattern for at-least-once delivery — each outboxes every event it raises, with no best-effort publish path left in any of them. Checkout is synchronous (order-service calls payment-service's `CreatePayment` over gRPC directly), but the payment *outcome* is inherently async — Mollie's webhook lands on payment-service, not order-service, so `payment.succeeded`/`payment.failed` is the only way order-service learns whether a payment went through, and confirming/cancelling the order in response is what raises `order.confirmed`.
+Events are published to RabbitMQ and consumed asynchronously. `identity-service`, `restaurant-service`, `order-service`, `payment-service`, and `customer-service` all use the transactional outbox pattern for at-least-once delivery — each outboxes every event it raises, with no best-effort publish path left in any of them. Checkout is synchronous (order-service calls payment-service's `CreatePayment` over gRPC directly), but the payment *outcome* is inherently async — Mollie's webhook lands on payment-service, not order-service, so `payment.succeeded`/`payment.failed` is the only way order-service learns whether a payment went through, and confirming the order in response is what raises `order.confirmed`.
 
 ```
 identity-service     ──publishes──► email.verification_created
@@ -233,9 +266,15 @@ pizza-marketplace/
 ├── payment-service/
 ├── restaurant-service/
 ├── search-service/
+├── shared/           # one infrastructure-only Go module: amqp, health, logobs, telemetry
+├── docs/
+├── observability/    # Collector, Tempo, Prometheus, Loki and Grafana configuration
 ├── compose/
 ├── compose.yaml
 ├── compose.test.yaml
+├── compose.observability.yaml
+├── Makefile
+├── .github/workflows/ci.yml
 └── README.md
 ```
 
@@ -247,9 +286,8 @@ pizza-marketplace/
 - [ ] Notification service — SMS/web-push adapters
 - [ ] Analytics service — metrics, reporting, and audit logs
 - [ ] Zero-trust networking — trusted proxies, mTLS, and workload identity
-- [ ] Observability stack — centralized logs, metrics, distributed tracing, and monitoring
 - [ ] Orchestration — Kubernetes for auto-scaling, self-healing, and zero-downtime updates
-- [ ] CI/CD Pipeline — automated testing and secure Docker image builds
+- [ ] Image pipeline — secure Docker image builds in CI
 - [ ] Cloud Deployment — GitOps with Argo CD for automated, safe cloud deployments
 - [ ] AI-assisted automation — deployment optimization and anomaly detection
 - [ ] Web user client — React frontend application (separate repo)
