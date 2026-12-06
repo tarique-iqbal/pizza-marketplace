@@ -12,7 +12,7 @@ Contract: `payment-service/api/proto/payment/v1/payment.proto`. Amounts are deci
 |---|---|---|
 | `subject_type` | string | What this payment is for, e.g. `"order"` — payment-service never interprets this itself |
 | `subject_id` | string (UUID) | The caller's own id for that thing, e.g. order-service's `Order.ID` |
-| `restaurant_id` | string (UUID) | Carried for reporting; not used for any split-payment logic today |
+| `restaurant_id` | string (UUID) | Carried for reporting; not used for any split-payment logic |
 | `customer_id` | string (UUID) | Who's paying |
 | `amount` | string | Decimal, e.g. `"24.50"` |
 | `currency` | string | ISO code, e.g. `"EUR"` |
