@@ -29,8 +29,8 @@ go test ./... -run TestName
 ## Invariants and gotchas
 
 - **No Postgres, and every route is public** — `/search` has no auth by design.
-- **`restaurant.reactivated`/`restaurant.deactivated` aren't consumed** — restaurant-service doesn't publish them yet, so don't add `SearchRepository.Delete` speculatively; it'd have no caller.
+- **`restaurant.reactivated`/`restaurant.deactivated` aren't consumed** — restaurant-service doesn't publish them, so don't add `SearchRepository.Delete` speculatively; it'd have no caller.
 - **Parses its own local copy of the event payloads** — never imports restaurant-service's Go code; the two services only agree on the JSON wire contract.
 - **A `restaurant.launched` message missing `lat`/`lon` is rejected outright**, going through the consumer's retry/DLQ path — restaurant-service's own checklist invariant guarantees they're always set by launch time, so a missing value means a real contract violation, not a state to tolerate.
 - **Every ES write is a Painless-scripted conditional `_update`**, guarded against redelivery reordering by three separate timestamps: the document's own top-level `updatedAt`, each pizza's own `pizzas[i].updatedAt`, and the top-level `toppingPricesUpdatedAt` — each scoped to what it's guarding, since a pizza or topping-price edit never touches the restaurant's own row.
-- **`search-worker` is the one `cmd/worker` that gets a `compose.yaml` container** — every other service's worker is deliberately excluded, but without this one the index stays permanently empty and `/search` returns nothing.
+- **`search-worker` runs as its own `compose.yaml` container**, like every other service's worker — without it the index stays permanently empty and `/search` returns nothing.

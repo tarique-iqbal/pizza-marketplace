@@ -12,19 +12,18 @@ Pizza Marketplace: an online pizza ordering platform built as a Go microservices
 |---|---|---|
 | `identity-service` | Auth, JWT, user/owner/customer registration | implemented (API + worker) |
 | `restaurant-service` | Restaurant & menu CRUD, geocoding | implemented (API + worker) |
-| `notification-service` | Consumes domain events, sends notifications via channel adapters (email today) | implemented (worker only) |
-| `search-service` | Search API + Elasticsearch indexing, own geocoder | implemented (API + worker) — scoped-down first slice, see `docs/services/search.md` |
+| `notification-service` | Consumes domain events, sends notifications via channel adapters (email) | implemented (worker only) |
+| `search-service` | Search API + Elasticsearch indexing, own geocoder | implemented (API + worker) — scoped down, see `docs/services/search.md` |
 | `order-service` | Cart + order placement, own geocoder | implemented (API + worker) — cart and checkout both live, calling payment-service over gRPC, see `docs/services/order.md` |
-| `payment-service` | Payment processing via Mollie, on behalf of any other service | implemented (gRPC API + worker) — order-service is its first caller, see `docs/services/payment.md` |
+| `payment-service` | Payment processing via Mollie, on behalf of any other service | implemented (gRPC API + worker) — order-service is its only caller, see `docs/services/payment.md` |
 | `customer-service` | Customer profile (phone) + saved delivery addresses | implemented (API + worker) — addresses are created only from `order.address_saved`, see `docs/services/customer.md` |
 
 This repo holds backend services only — the React frontend (`web-user`) lives in a separate repo.
 
 `search-service` consumes `restaurant.launched`, `restaurant.updated`, `restaurant.pizza_updated`, and
-`restaurant.topping_prices_updated` today — `restaurant.reactivated`/`restaurant.deactivated` still have no
-publisher in restaurant-service (Part A's `Reactivate`/`Deactivate` remain unimplemented), so don't assume
-those are wired up. Check
-`docs/services/search.md` before assuming search-service coverage beyond that.
+`restaurant.topping_prices_updated` — `restaurant.reactivated`/`restaurant.deactivated` have no publisher in
+restaurant-service (`Restaurant.Reactivate`/`Deactivate` aren't implemented), so don't assume those are wired
+up. Check `docs/services/search.md` before assuming search-service coverage beyond that.
 
 Each Go service follows the same internal layout (search-service and notification-service have small deviations, noted below):
 

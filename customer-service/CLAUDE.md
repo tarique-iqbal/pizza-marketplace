@@ -39,7 +39,7 @@ Tests are integration-style against real Postgres and RabbitMQ (see root `CLAUDE
 - **Outbox**: `internal/domain/outbox/`, `internal/infrastructure/persistence/outbox.go`, `internal/application/outbox/{worker,relay}.go`. `UpdatePhone` writes the `customer.phone_updated` row in the same transaction as the phone update. `FetchAndMarkProcessing` claims `pending` rows and also reclaims `processing` rows whose `locked_until` lease has expired.
 - **Address shape matches order-service's `AddressInput` exactly** (`house`, `street`, `city`, `postalCode`, camelCase JSON) so a frontend can copy a saved address into a checkout request with no mapping. No lat/lon and no geocoder here: validity is inherited from the checkout that produced the event, and order-service re-geocodes on every order anyway.
 - **Auth model**: does not parse JWTs. `Middleware.Auth` reads the `X-User-ID`/`X-User-Role` headers Traefik injects after identity-service's forward-auth check, and returns `401` if either is missing.
-- **Saved payment methods and notification preferences are not part of this service yet**: payment-service has no saved-card concept today, and notification-service has a single channel.
+- **Saved payment methods and notification preferences are not part of this service**: payment-service has no saved-card concept, and notification-service has a single channel.
 
 ## Testing conventions
 

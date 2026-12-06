@@ -29,7 +29,7 @@ go test ./... -run TestName
 ```
 Tests are integration-style against real Postgres/Redis (see root `CLAUDE.md` for spinning up `compose.test.yaml`); there's no mocked-DB path. Needs `.env.test` populated like `.env.example`.
 
-Migrations (`internal/infrastructure/migrations/*.sql`, golang-migrate) currently define three tables: `email_verifications`, `users`, `outbox_events`.
+Migrations (`internal/infrastructure/migrations/*.sql`, golang-migrate) define three tables: `email_verifications`, `users`, `outbox_events`.
 
 ## Invariants and gotchas
 
