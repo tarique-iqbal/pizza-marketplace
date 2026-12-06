@@ -59,7 +59,7 @@ Each service owns its data store. There is no shared database. See the
 | `order-service` | Cart, checkout, and order tracking/lifecycle | JWT-protected, authenticated user, owner |
 | `payment-service` | Payment processing via Mollie | gRPC (internal only) + one public webhook route |
 | `customer-service` | Customer profile (phone) and saved delivery addresses | JWT-protected, authenticated user |
-| `notification-service` | Notifications via channel adapters — email today (background worker) | — |
+| `notification-service` | Notifications via channel adapters — email (background worker) | — |
 
 `identity-service`, `restaurant-service`, `search-service`, `order-service`, `payment-service`, and `customer-service` each also run a `cmd/worker` process (outbox relay / event consumer) alongside their API — not separate services. Each service's worker (`identity-worker`, `restaurant-worker`, `search-worker`, `order-worker`, `payment-worker`, `customer-worker`) gets its own container in `compose.yaml` and runs by default in dev — without them, no outbox event ever leaves identity-service/restaurant-service/order-service/payment-service/customer-service, and the search index stays permanently empty, respectively. Without `customer-worker`, no customer profile is ever created and no saved address is ever stored. `payment-worker` is the exception among these: it has no inbound consumer, it only relays payment-service's own outbox. `order-worker` also runs an unpaid-order sweeper.
 
