@@ -366,7 +366,11 @@ then `CreatePayment` failed, so the customer never got a checkout URL and no pay
 expire. It is one `UPDATE ... WHERE status = 'pending' AND payment_id IS NULL AND placed_at < ? RETURNING
 id`, so it can't overwrite a concurrent status change, and each cancelled order counts as
 `orders.cancelled{source="no_payment"}`. Its query runs untraced (`telemetry.WithoutTracing`), like the
-outbox poll. Orders that have a payment are left to payment-service's outcome events.
+outbox poll. Orders that have a payment are left to payment-service's outcome events; if that event never
+arrives, the order stays `pending`.
+
+In normal operation almost every cancellation comes from `PaymentFailedHandler`: the customer abandoned the
+Mollie checkout, or the payment expired or failed. The sweeper only cleans up orders that could never be paid.
 
 ## Migrations
 
