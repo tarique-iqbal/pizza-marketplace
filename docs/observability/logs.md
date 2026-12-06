@@ -91,7 +91,8 @@ carries no span. Per-unit work gets its own context:
 - **Outbox relay:** each event is handled under its restored trace context, so its lines carry the trace
   ID of the request that raised it.
 
-Lines from the loop itself (startup, reconnects, shutdown) have no trace ID.
+Lines from the loop itself (startup, reconnects, shutdown) have no trace ID, and neither do order-worker's
+unpaid-order sweeper lines, which run on the loop's context.
 
 ## In Loki
 
@@ -107,6 +108,13 @@ The Collector sends logs to Loki's native OTLP endpoint (`http://loki:3100/otlp`
 {service_name="identity-api"} | trace_id="af6150c1942c2fb25d5870210663a4dd"
 {service_name="identity-api"} | request_id="01a19eca-721a-76d9-9fe4-5f166633b563"
 {service_name=~"identity-.*"} | detected_level="error"
+```
+
+order-worker logs `payment succeeded for a cancelled order, needs a refund` at error level when a customer is
+charged for an order that is already cancelled:
+
+```logql
+{service_name="order-worker"} |= "payment succeeded for a cancelled order"
 ```
 
 Loki `3.2.1` stores data on the `loki_data` volume with no retention configured, so logs are kept until
@@ -129,7 +137,8 @@ variables.
 - **GORM's own logger is separate.** It writes slow and failed queries to stdout with bound values (for
   example `WHERE email = '...'`), bypassing `logobs`, so those lines carry no service fields or trace ID
   and don't reach Loki.
-- **Worker loop lines have no trace ID:** startup, reconnect and shutdown lines run outside any message.
+- **Worker loop lines have no trace ID:** startup, reconnect and shutdown lines, and order-worker's
+  unpaid-order sweeper, run outside any message.
 - **Field names aren't standardised** across services beyond the ones `logobs` sets.
 - **Lost lines on backend outages and in dev.** While `compose.observability.yaml` is down the SDK logs OTLP
   connection errors and drops records. Under air (dev) the API is killed rather than signalled, so its last

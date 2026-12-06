@@ -189,6 +189,9 @@ which is empty.
   `GET /v1.54/containers/<id>/json`.
 - **Dev containers don't flush on stop.** air kills the API process rather than signalling it, so the flush on
   SIGTERM only runs where the binary is the container's process (the prod image).
+- **order-worker's unpaid-order sweeper isn't traced.** Its query runs under `telemetry.WithoutTracing`, like
+  the outbox poll, so an order cancelled for having no payment has no trace. Its warning log line and
+  `orders_cancelled_total{source="no_payment"}` record it.
 - **Mollie API calls aren't traced.** payment-service's Mollie gateway uses a plain `http.Client`, so creating,
   cancelling or fetching a payment shows no `CLIENT` span; its time and errors appear only on the gRPC server
   span or the webhook span around it.

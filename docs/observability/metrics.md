@@ -159,8 +159,8 @@ A queue whose worker isn't running (its Compose profile not started) shows up as
 ## Business metrics
 
 Recorded in the application layer through `telemetry.NewCounter`/`NewHistogram`, only after the state change has
-committed. A duplicate delivery (a redelivered RabbitMQ event, a Mollie webhook retry) is a no-op and counts
-nothing.
+committed. A duplicate delivery (a redelivered RabbitMQ event, a Mollie webhook retry) and a status change
+that loses a concurrent compare-and-set are no-ops and count nothing.
 
 | Prometheus name | Recorded in | Labels |
 |---|---|---|
