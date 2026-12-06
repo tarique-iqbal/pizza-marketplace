@@ -2,7 +2,7 @@
 
 Sends transactional notifications in response to RabbitMQ events published by `identity-service` and
 `restaurant-service`, via a channel-adapter design: one channel-agnostic `Sender` interface, with email as its
-only implementation today. The simplest service in the repo: no database, no public HTTP API, no `cmd/api`
+only implementation. The simplest service in the repo: no database, no public HTTP API, no `cmd/api`
 — `cmd/worker/main.go` is the only binary. Unlike identity-worker/restaurant-worker, it *is* started directly
 by the root `compose.yaml`, since without it running the service simply never sends notifications (no queue
 to drain into a local store, no user-visible failure otherwise). It does have a container-internal-only
@@ -19,7 +19,7 @@ internal/domain/notification             → Sender, Message, TemplateLoader, Ev
                                             EventPayload — interfaces only
 internal/application/notification        → one handler per consumed event: EmailVerificationCreated,
                                             UserRegistered, RestaurantReadyForReview, RestaurantApproved
-internal/infrastructure/notification/     → one subdirectory per channel adapter; only `email/` exists today
+internal/infrastructure/notification/     → one subdirectory per channel adapter; only `email/` exists
   email                                     (SMTP sender via net/smtp, text/template-based template loader).
                                             A second channel (SMS, web-push) would be a new sibling directory
                                             implementing the same Sender interface — no interface change needed.
@@ -29,7 +29,7 @@ internal/interfaces/http                 → health handler/routes only — no o
 internal/container                       → wires Sender/TemplateLoader/handlers/health, registers routing keys
 ```
 
-There is no persistence layer at all — every dependency is either an external call (SMTP today) or a pure
+There is no persistence layer at all — every dependency is either an external call (SMTP) or a pure
 function (template rendering), which is why this service's tests are all interface-mocked unit tests with no
 `compose.test.yaml` entry.
 
@@ -55,7 +55,7 @@ type EventDispatcher interface {
 `Sender` is deliberately channel-agnostic: `Message` carries only the fields common enough to be worth a shared
 struct (`To`, `Subject`, `Body`) rather than a per-channel payload type, so adding a channel means adding a new
 `internal/infrastructure/notification/<channel>` package implementing `Send`, not redesigning this interface.
-Today's only implementation is a thin wrapper over `net/smtp.SendMail` with `PlainAuth` — no retry/circuit-
+The only implementation is a thin wrapper over `net/smtp.SendMail` with `PlainAuth` — no retry/circuit-
 breaking of its own, since delivery retries happen one level up at the RabbitMQ consumer/DLX level. The raw SMTP
 message is hand-assembled (`From`/`To`/`Subject`/`MIME-Version`/`Content-Type: text/plain; charset="UTF-8"`/
 `Content-Transfer-Encoding: 8bit` headers, blank line, body) — `net/smtp.SendMail` does not add any of this.
@@ -87,14 +87,14 @@ flowchart LR
 | `restaurant.ready_for_review` | `RestaurantReadyForReview` | `ADMIN_EMAIL` (not the restaurant owner) | `restaurant_ready_for_review_{subject,body}.html` |
 | `restaurant.approved` | `RestaurantApproved` | the payload's own `email` field (the restaurant's contact email) | `restaurant_approved_{subject,body}.html` |
 
-`restaurant.ready_for_review` and `restaurant.approved` are the two events in this list from `restaurant-service`,
-not `identity-service` — the former is treated as an internal admin notification (fixed `ADMIN_EMAIL` recipient
-regardless of who triggered it), the latter as an owner-facing one (recipient carried on the event itself, since
-restaurant-service denormalizes the restaurant's contact email onto the `restaurant.approved` domain event at the
-point `Restaurant.Approve()` fires — see restaurant-service's technical doc). All four events are now published
-via their source service's own transactional outbox — identity-service's and restaurant-service's outboxes are
-both full-scope, no best-effort publish path left in either. At-least-once delivery on this consumer side still
-also relies on the RabbitMQ consumer's own DLX/retry mechanism below, independent of the producer-side guarantee.
+`restaurant.ready_for_review` and `restaurant.approved` are the two events in this list from
+`restaurant-service`, not `identity-service` — the former is treated as an internal admin notification (fixed
+`ADMIN_EMAIL` recipient regardless of who triggered it), the latter as an owner-facing one (recipient carried
+on the event itself, since restaurant-service denormalizes the restaurant's contact email onto the
+`restaurant.approved` domain event at the point `Restaurant.Approve()` fires — see restaurant-service's
+technical doc). Every event this service consumes is published through its source service's transactional
+outbox, with no best-effort publish path. At-least-once delivery on this consumer side also relies on the
+RabbitMQ consumer's own DLX/retry mechanism below, independent of the producer-side guarantee.
 
 Handler wiring in `internal/container/container.go` registers each handler against a literal routing-key string
 (e.g. `dispatcher.Register("user.registered", userRegistered)`), matching search-service's `container/worker.go`

@@ -81,7 +81,7 @@ internal/interfaces/http             → middleware (Auth/RequireRole — Custom
                                         both live)
 internal/container                   → shared.go / api.go / worker.go, manual DI
 internal/shared/{errors,event,money,geo} → errors sentinels, Event interface, Money (JSON trailing-zero fix),
-                                        geo.HaversineKm + geo.AddressHash (both ported from search-service)
+                                        geo.HaversineKm + geo.AddressHash (same algorithms as search-service)
 ```
 
 No `jwt@docker` Traefik label — same as search-service, auth is enforced per-route-group in Gin
@@ -127,10 +127,8 @@ func (o *Order) Complete() error  // ready -> completed
 func (o *Order) Cancel() error    // pending -> cancelled, called by PaymentFailedHandler; no domain event
 ```
 
-**No separate `preparing` stage** — this was in the original design (`confirmed → preparing → ready`, with its
-own `StartPreparing()` method and `PrepStartedAt` timestamp) and was deliberately removed: the `status` column
-already records "currently being prepared," and a timestamp for exactly when that started wasn't judged worth
-the extra owner-facing action. `MarkReady` now transitions directly from `confirmed`.
+**No separate `preparing` stage.** A `confirmed` order is the one being prepared, and a timestamp for when
+preparation started isn't worth an extra owner action. `MarkReady` goes directly from `confirmed` to `ready`.
 
 ```go
 // internal/domain/order/order_item.go — a snapshot, not a live reference
@@ -205,18 +203,18 @@ value is `false`, which is also a legitimate business value ("no pickup," "this 
 default would silently turn every sync of a pickup-disabled restaurant or a deactivated price into
 `true`/active, so neither field has one. The migration's own `DEFAULT true` stays as a DB-level backstop.
 
-## Geocoding — Postgres-backed, ported from search-service
+## Geocoding — Postgres-backed
 
 Checkout needs to re-verify a delivery address is within the restaurant's radius without paying for an
 OpenCage lookup on every checkout. `CachingGeocoder` (`internal/infrastructure/geocoder/caching_geocoder.go`)
 mirrors search-service's own ES-backed `CachingGeocoder` shape exactly, backed by Postgres instead (order-service
 has its own DB; search-service doesn't). Cache key: `geo.AddressHash` — SHA-256 hex of the normalized address
-(lowercased, whitespace-collapsed `house|street|city|postalCode`), same algorithm as search-service's, ported
-directly. No TTL — street coordinates don't change.
+(lowercased, whitespace-collapsed `house|street|city|postalCode`), the same algorithm as search-service's. No
+TTL — street coordinates don't change.
 
-`internal/shared/geo/haversine.go` — `HaversineKm` — no Haversine/PostGIS precedent existed anywhere in this
-repo before this; the only prior distance check was Elasticsearch's `arcDistance` script in search-service,
-not reusable in a Postgres-only service.
+`internal/shared/geo/haversine.go` — `HaversineKm` computes the distance in Go. search-service measures
+distance with Elasticsearch's `arcDistance` script, which a Postgres-only service can't use, and there's no
+PostGIS.
 
 order-service has its own **third** independent OpenCage client (separate API key/quota from
 restaurant-service's and search-service's — this repo duplicates infrastructure per service rather than
@@ -228,17 +226,17 @@ radius check.
 ## Cart
 
 One active cart per customer, scoped to a single restaurant. Adding an item from a different restaurant is
-rejected (`409 ErrCartRestaurantMismatch`), never auto-cleared — the customer must explicitly clear the cart
-first. No expiry/TTL: a cart persists until checkout consumes it or the customer clears it.
+rejected (`409 ErrCartRestaurantMismatch`), never auto-cleared — the customer must remove the cart's items
+first. No expiry/TTL: a cart persists until checkout consumes it or the customer removes its last item.
 
 `AddOrMergeItem` is a Postgres upsert — `ON CONFLICT (cart_id, pizza_id, size_id, extra_toppings) DO UPDATE SET
 quantity = cart_items.quantity + excluded.quantity`. Adding the same pizza+size+extras combo twice increments
 quantity; the same pizza+size with *different* extras stays a separate line (they have different actual prices).
-`extra_toppings` (renamed from an original bare `toppings` — see below) is why: two lines that are the same
+`extra_toppings` (see below) is why: two lines that are the same
 pizza+size but different extras need different conflict-target values to correctly stay separate rows.
 
 **`extra_toppings`, not `toppings`** (`cart_items`/`order_items` column, `ExtraToppingIDs` in Go, `extraToppingIds`
-in the JSON API): renamed for clarity — restaurant-service has its own, unrelated "pizza's own default
+in the JSON API): restaurant-service has its own, unrelated "pizza's own default
 toppings" concept (`pizzas.toppings`), and this column is specifically customer-requested *extras* referencing
 `topping_prices`, never a pizza's own baked-in toppings (which order-service's read-model doesn't even mirror).
 
@@ -253,10 +251,8 @@ price is ever stored on a `CartItem`. If a pizza was archived or a size deactiva
 item comes back flagged `available: false` rather than silently vanishing, so the customer can see it and
 remove it explicitly.
 
-**`ClearCart` (a customer-facing `DELETE /cart`) was built, then deliberately removed** on request ("I do not
-want it now") — the command, handler, and route were all pulled back out. `cart.CartRepository.Clear` itself
-was **not** removed; it's a separate, still-needed piece `Checkout` uses to clear the cart after creating an
-`Order`. Only the standalone customer action was deferred.
+**No `DELETE /cart`.** A customer empties a cart by removing its items. `cart.CartRepository.Clear` is used
+only by `Checkout`, to clear the cart when it creates an `Order`.
 
 ## Checkout
 
@@ -302,7 +298,7 @@ delivery order. Both handlers treat `order.ErrInvalidStatusTransition` as an ide
 retries its webhook for up to ~26h and RabbitMQ redelivery must never double-confirm/double-cancel an order. A
 concurrent duplicate that passes that check loses the status compare-and-set below instead, so it writes no
 second `order.confirmed` outbox row. `payment.succeeded` for an order that is already `cancelled` logs at
-`ERROR`: the customer paid for a cancelled order and needs a refund, which this system can't issue yet.
+`ERROR`: the customer paid for a cancelled order and needs a refund, which this system can't issue.
 
 **Every status change is a compare-and-set.** `OrderRepository.Transition(ctx, o, from)` writes only `status`
 and the 4 status timestamps, `WHERE id = ? AND status = from`; 0 rows returns `order.ErrStatusChanged`.
@@ -374,13 +370,11 @@ Mollie checkout, or the payment expired or failed. The sweeper only cleans up or
 
 ## Migrations
 
-`001_create_outbox_events` (built in from day one — order-service's outbox isn't a later retrofit like
-restaurant-service's, so it has to be numbered `001`, not last) → `002_create_customers` →
-`003_create_restaurants` → `004_create_pizzas` → `005_create_pizza_prices` → `006_create_topping_prices` →
-`007_create_geocode` → `008_create_carts` → `009_create_cart_items` → `010_create_orders` (FK to
-`restaurants`; `CHECK (total = subtotal + delivery_fee)`; partial unique index on `payment_id WHERE payment_id
-IS NOT NULL`) → `011_create_order_items` (FK to `orders` `ON DELETE CASCADE`; no FK on `pizza_id`/`size_id` —
-those read-model rows can be hard-deleted on archive).
+`001_create_outbox_events` → `002_create_customers` → `003_create_restaurants` → `004_create_pizzas` →
+`005_create_pizza_prices` → `006_create_topping_prices` → `007_create_geocode` → `008_create_carts` →
+`009_create_cart_items` → `010_create_orders` (FK to `restaurants`; `CHECK (total = subtotal + delivery_fee)`;
+partial unique index on `payment_id WHERE payment_id IS NOT NULL`) → `011_create_order_items` (FK to `orders`
+`ON DELETE CASCADE`; no FK on `pizza_id`/`size_id` — those read-model rows can be hard-deleted on archive).
 
 ## Testing
 

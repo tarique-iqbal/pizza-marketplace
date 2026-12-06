@@ -3,9 +3,9 @@
 Owns restaurant records, their onboarding checklist, and their menu (pizzas, toppings, pricing), via its
 own Postgres database (`restaurant_db`) and its own OpenCage geocoding client — each service that needs a
 database or a geocoder owns an independent one, no shared instance across services.
-Implements the transactional outbox pattern (ported from `identity-service`) for **every** event it raises —
-its `cmd/worker` runs two goroutines: the original inbound `restaurant.initiated` consumer, and an outbox relay
-that polls `outbox_events` and publishes to RabbitMQ. There is no best-effort/direct-publish path left anywhere
+Implements the transactional outbox pattern (the same as `identity-service`) for **every** event it raises —
+its `cmd/worker` runs two goroutines: the inbound `restaurant.initiated` consumer, and an outbox relay
+that polls `outbox_events` and publishes to RabbitMQ. There is no best-effort/direct-publish path anywhere
 in this service.
 
 ## Layered architecture
@@ -46,7 +46,7 @@ The central aggregate. Key columns beyond identity/name/VAT:
 | `tags` | jsonb array | |
 | `pickup`, `delivery_type`, `delivery_km`, `delivery_fee`, `minimum_order` | | delivery configuration |
 | `currency` | char(3) | default `EUR` |
-| `rating`, `total_reviews` | | unused by any write path yet |
+| `rating`, `total_reviews` | | unused by any write path |
 
 `Restaurant.PayoutDetails` is a GORM has-one association (not a separate aggregate) — `FindByIDAndOwner`
 preloads only the `active` row.
@@ -56,7 +56,7 @@ preloads only the `active` row.
 Six required items gate a restaurant's progression from `draft` to `review`: `basic`, `contact`, `address`,
 `delivery`, `payout`, `openinghours`. Each is completed by its corresponding update command
 (`RestaurantInitiated` sets `basic` on creation; `UpdateContact`/`UpdateAddress`/`UpdateDelivery`/`CreatePayout`/
-`UpdateOpeningHours` set the rest). `Checklist.IsCompleted()` is currently only consulted by `CreatePizza`,
+`UpdateOpeningHours` set the rest). `Checklist.IsCompleted()` is consulted only by `CreatePizza`,
 which 403s (`ErrChecklistIncomplete`) until the checklist is complete — pizza creation is gated on full
 onboarding, restaurant status transitions are not (they're a separate mechanism, below).
 
@@ -68,11 +68,11 @@ stateDiagram-v2
     draft --> review: checklist completed
     review --> approved: Approve() — admin only
     approved --> active: Launch() — owner only
-    review --> [*]: rejected (enum value exists, no code path yet)
-    active --> [*]: inactive/disabled (enum values exist, no code path yet)
+    review --> [*]: rejected (enum value exists, no code path)
+    active --> [*]: inactive/disabled (enum values exist, no code path)
 ```
 
-Only `Approve()` and `Launch()` are implemented today. `rejected`, `inactive`, and `disabled` exist in the
+Only `Approve()` and `Launch()` are implemented. `rejected`, `inactive`, and `disabled` exist in the
 `restaurant_status_enum` and in `RestaurantStatus`'s Go constants, but nothing transitions into or out of them —
 this is a deliberately partial state machine, matching this codebase's existing pattern of shipping a subset of
 a documented design and flagging the gap explicitly rather than stubbing it.
@@ -85,10 +85,10 @@ intentionally holds multiple historical rows per restaurant.
 | Status | Meaning |
 |---|---|
 | `unverified` | awaiting verification — every submission lands here first |
-| `active` | currently receiving payouts |
+| `active` | receiving payouts |
 | `superseded` | a former `unverified`/`active` row that's been replaced |
 
-Renamed from `pending` to avoid ambiguity with order-service's own unrelated `pending` order status.
+Not called `pending`, to avoid ambiguity with order-service's own unrelated `pending` order status.
 
 Two partial unique indexes enforce at most one `active` and at most one `unverified` row per restaurant at the
 DB level. `Create` is a plain insert (a concurrent `unverified` submission collides on the unique index →
@@ -110,9 +110,8 @@ The menu is a set of separate aggregates, never embedded in the restaurant's own
 | `pizza_prices` | pizza+size scoped | `(pizza_id, size_id) → price`, `is_active` toggle |
 | `topping_prices` | restaurant+topping scoped | `(restaurant_id, topping_id) → extra_price`, what a restaurant charges a customer to *add* a topping at order time |
 
-**A pizza's default toppings are a JSONB array on `pizzas.toppings`, not a join table** — an earlier design used
-a `pizza_topping_items` join table with FK integrity and a uniqueness constraint; it was replaced with a plain
-`[]uuid` column plus two domain methods (`Pizza.ToppingIDs()`/`SetToppingIDs()`). This trades away DB-level
+**A pizza's default toppings are a JSONB array on `pizzas.toppings`, not a join table** — a plain `[]uuid`
+column plus two domain methods (`Pizza.ToppingIDs()`/`SetToppingIDs()`). This trades away DB-level
 referential integrity for simplicity — existence-in-catalog is checked at the application layer
 (`ValidateToppingSelections`), no-duplicates is enforced as a `Pizza` aggregate invariant
 (`ErrDuplicateTopping`). A pizza's default toppings are unrelated to `topping_prices`: a default topping is
@@ -158,14 +157,14 @@ flowchart LR
   a `Handler` adapter from event name and body to its `EventDispatcher`).
 - **Outbox relay**: every outbound event (all six below) is written as an `outbox_events` row inside the same
   `db.Transaction` as the business write that raised it — `dispatch.go`'s `DispatchEventsTx` does this
-  unconditionally, with no best-effort fallback and no per-event classification (a design ported from
-  `identity-service`, then widened here to cover every event, not just the cross-service-critical ones). The
+  unconditionally, with no best-effort fallback and no per-event classification: every event, not just the
+  cross-service-critical ones. The
   API request's job stops at writing that row; it never touches RabbitMQ itself. `cmd/worker`'s outbox relay
   (`internal/application/outbox.Worker`, `DefaultConfig()`: 2s poll interval, batch 50, concurrency 5, 3 retries
   with exponential backoff) is the only thing that ever calls `publisher.Publish`, claiming pending rows with
   `SELECT ... FOR UPDATE SKIP LOCKED`. A row that exhausts its retries is marked `failed` and sits for manual
   inspection rather than being retried forever or silently dropped. This means an HTTP request only depends on
-  Postgres being up, not RabbitMQ — a broker outage no longer loses events, it just delays them.
+  Postgres being up, not RabbitMQ — a broker outage doesn't lose events, it just delays them.
 - **Outbound**: `restaurant.ready_for_review` (consumed by `notification-service`, notifies the admin inbox),
   `restaurant.approved` (consumed by `notification-service`, notifies the restaurant's own contact email — the
   domain event denormalizes `Restaurant.Email` at the point `Approve()` fires, trusting the checklist
@@ -193,10 +192,10 @@ flowchart LR
   as a whole) — see `docs/services/search.md`'s "Events" section for why a single shared guard field
   doesn't work once pizza/topping-price edits stop touching the `restaurants` row at all.
 - **Not implemented**: `restaurant.reactivated`/`restaurant.deactivated`/`restaurant.rejected` don't exist —
-  they'd correspond to the `rejected`/`inactive`/`disabled` status transitions noted as having no code path yet
+  they'd correspond to the `rejected`/`inactive`/`disabled` status transitions noted as having no code path
   in the status workflow above (`Restaurant.Reject()`/`Deactivate()`/`Reactivate()` aren't implemented, so
   nothing raises them). `search-service` has no delete/de-index path for a restaurant either, since there's
-  nothing that would ever trigger one today.
+  nothing that would ever trigger one.
 
 ## Design notes worth knowing
 

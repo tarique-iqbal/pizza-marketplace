@@ -45,7 +45,7 @@ api/proto/payment/v1/payment.proto    → the canonical gRPC contract this servi
 ```
 
 No `jwt@docker` Traefik label anywhere — the gRPC port has no Traefik exposure at all (internal Docker
-network only, plaintext transport, no TLS setup yet), and the one HTTP route is deliberately public
+network only, plaintext transport, no TLS), and the one HTTP route is deliberately public
 (Mollie's servers can't authenticate via this system's own JWT scheme).
 
 ## Domain model
@@ -63,11 +63,11 @@ type Payment struct {
     ID               uuid.UUID
     SubjectType      string          // "order"
     SubjectID        uuid.UUID
-    RestaurantID     uuid.UUID       // carried for future reporting — no payout automation consumes it yet
+    RestaurantID     uuid.UUID       // carried for reporting — no payout automation consumes it
     CustomerID       uuid.UUID
     Amount           decimal.Decimal
     Currency         string
-    PlatformFee      decimal.Decimal // always 0 today — no payment splitting, full amount collects to the
+    PlatformFee      decimal.Decimal // always 0 — no payment splitting, full amount collects to the
                                       // platform's own Mollie account
     Status           PaymentStatus
     Gateway          string          // "mollie" — which processor, not tied to Mollie by name
@@ -83,8 +83,8 @@ func (p *Payment) MarkFailed(reason string) error                 // pending -> 
 ```
 
 **`Gateway`/`GatewayPaymentID`.** The schema is gateway-agnostic, specifically so a
-second gateway (Stripe, PayPal, …) needs no rename later — just a new `PaymentGateway` implementation and,
-when that day comes, a small selection layer in `container.go` (today there's exactly one `PaymentGateway`
+second gateway (Stripe, PayPal, …) needs no rename later — just a new `PaymentGateway` implementation and
+a small selection layer in `container.go` (there's exactly one `PaymentGateway`
 field wired in, no registry). `gateway` has no `DEFAULT` in the
 migration — always set explicitly by application code, avoiding the same GORM zero-value-plus-`default:`-tag
 bug class already fixed elsewhere in this repo (a `DEFAULT` on a column the app always sets risks silently
@@ -256,10 +256,3 @@ here, no gateway involved. The gRPC server layer (`tests/interfaces/grpc/server_
 calling `Server.CreatePayment`/`CancelPayment`/`GetPaymentStatus` directly as plain Go methods — no
 `bufconn`, since the only real risk at that layer is field-translation and gRPC status-code mapping, not
 wire/transport behavior.
-
-Verified live, twice, against real external systems: a throwaway gRPC client (inside the running container)
-calling `CreatePayment` reached Mollie's actual v2 API and got a genuine `400 Bad Request` back for a dummy
-test key — proving the request/auth/JSON shape end to end — with the `payments` row still persisting
-correctly as `pending`, ready to self-heal on retry. And `curl` through a real Traefik instance confirmed
-`POST /webhooks/mollie` is reachable from outside the internal Docker network, returning `200`/`400` exactly
-as designed.

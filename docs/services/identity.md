@@ -41,7 +41,7 @@ internal/container        → shared.go (common deps) → api.go / worker.go
 | `email` | varchar(255) unique | |
 | `password` | varchar(255) | bcrypt hash |
 | `role` | `user_role_enum` | `customer` \| `owner` \| `admin` — `admin` is schema-ready but has no registration flow; provisioned by direct DB insert only |
-| `status` | `user_status_enum` | `active` \| `inactive` \| `suspended` — only `active` is ever set today |
+| `status` | `user_status_enum` | `active` \| `inactive` \| `suspended` — only `active` is ever set |
 | `logged_at` | timestamptz | best-effort last-login stamp |
 | `created_at`, `updated_at` | timestamptz | GORM-managed |
 
@@ -65,8 +65,8 @@ same email inside that window returns `auth.ErrTooManyRequests` (429) without ge
 sending another email. This is what actually bounds total guesses over time: without it, an attacker
 could request unlimited fresh codes (each resetting `attempt_count` to 0) as fast as the network allows,
 turning the 3-guess cap above into a per-request limit rather than a real one. Deliberately per-email
-only — a network/gateway-level per-IP cap (e.g. Traefik's own `ratelimit` middleware) is a separate,
-not-yet-built layer, needed to stop an attacker rotating through many different emails.
+only — a network/gateway-level per-IP cap (e.g. Traefik's own `ratelimit` middleware) is a separate layer,
+not implemented, that would stop an attacker rotating through many different emails.
 
 ### `outbox_events` (Postgres)
 
@@ -86,12 +86,12 @@ collapsed into one error.
 ## The outbox pattern
 
 Identity-service outboxes every event it raises — `restaurant.initiated`, `user.registered`, and
-`email.verification_created` — with no best-effort publish path left. `restaurant-service` (see its own docs)
-uses the same pattern, at the same full scope. The original reasoning for `restaurant.initiated` specifically:
-when an **owner** registers, a `Restaurant` record must reliably get created downstream in `restaurant-service`
-— silently losing that event would leave an owner with no restaurant to manage. `user.registered` and
-`email.verification_created` don't have that same hard downstream dependency, but go through the outbox too now,
-for the same at-least-once guarantee rather than a same-request best-effort publish.
+`email.verification_created` — with no best-effort publish path. `restaurant-service` (see its own docs) uses
+the same pattern, at the same full scope. `restaurant.initiated` needs it most: when an **owner** registers, a
+`Restaurant` record must reliably get created downstream in `restaurant-service` — silently losing that event
+would leave an owner with no restaurant to manage. `user.registered` and `email.verification_created` don't
+have that same hard downstream dependency, but go through the outbox too, for the same at-least-once guarantee
+rather than a same-request best-effort publish.
 
 ```mermaid
 sequenceDiagram

@@ -4,8 +4,8 @@ Read-only search API over restaurant/pizza data, backed by Elasticsearch and kep
 restaurant-service events off RabbitMQ: `restaurant.launched` (full snapshot on first index), `restaurant.updated`
 (restaurant-field delta), `restaurant.pizza_updated` (single-pizza delta, including pizza pricing), and
 `restaurant.topping_prices_updated` (restaurant-wide extra-topping pricing). `restaurant.reactivated`/
-`restaurant.deactivated` and a `Delete` repository method are still not built — restaurant-service has no
-reactivate/deactivate endpoints yet to publish those events, so there's nothing to consume.
+`restaurant.deactivated` and a `Delete` repository method don't exist — restaurant-service has no
+reactivate/deactivate endpoints to publish those events, so there's nothing to consume.
 
 ## Layered architecture
 
@@ -92,7 +92,7 @@ type IndexedPizzaPrice struct {
     SizeID     uuid.UUID
     DiameterCm int16
     Price      string // wire-format decimal string, matching restaurant-service's Money — never computed on,
-                       // only displayed, so no decimal dependency was added just for this
+                       // only displayed, so it needs no decimal type
 }
 
 type IndexedToppingPrice struct {
@@ -164,7 +164,7 @@ model. There's no `RadiusKm` on `SearchQuery` either — coverage is judged per-
 "`GET /search`" below for how each shapes the query.
 
 A `Delete` method for pulling a restaurant back out of the index on `restaurant.deactivated` is not implemented —
-restaurant-service doesn't publish `deactivated`/`reactivated` yet, so it would have zero callers.
+restaurant-service doesn't publish `deactivated`/`reactivated`, so it would have zero callers.
 
 `FindByID` is a direct Elasticsearch document `Get` by `_id`, not a `Search` query — every write in this
 repository (`UpsertSnapshot`, `UpdateFields`, `UpsertPizza`, etc.) already uses the restaurant's own UUID as the
@@ -240,7 +240,7 @@ Each handler parses its event into a local, independent copy of restaurant-servi
 (`restaurantLaunchedPayload`, `restaurantUpdatedPayload`, `pizzaUpdatedPayload`, `toppingPricesUpdatedPayload`) —
 search-service never imports restaurant-service's Go code, the two services only agree on the JSON wire contract.
 All four routing keys are bound in `messaging.Exchanges["restaurant.events"]`; `restaurant.reactivated`/
-`restaurant.deactivated` are not, since restaurant-service doesn't publish them yet.
+`restaurant.deactivated` are not, since restaurant-service doesn't publish them.
 
 - **`restaurant.launched`** (`internal/application/index/upsert_snapshot.go`) — restaurant-service composes the
   full snapshot in-process (`launch_restaurant.go`'s `Enricher`) and publishes it directly, so search-service
@@ -314,9 +314,7 @@ excluded outright if the restaurant has no `deliveryKm` (`DeliveryType: "none"`)
 convention `openNow` uses below. `pickupClause` is a plain `{"term": {"pickup": true}}`. With no `fulfillment`
 param (or `fulfillment=delivery`), the query filters on `deliveryClause` alone — a pickup-only restaurant is
 excluded from a plain, filter-less search; a customer must explicitly pass `fulfillment=pickup` to see it, which
-switches the filter to `pickupClause` instead. (An earlier version of this endpoint used
-`should: [pickupClause, deliveryClause]` with `minimum_should_match: 1` by default, so either fulfillment method
-qualified — that was replaced with the delivery-only default described here.)
+switches the filter to `pickupClause` instead.
 
 **`tags`** adds one `{"term": {"tags": <tag>}}` filter per requested tag (implicit AND — requesting `vegan` and
 `halal` means both, not either).
@@ -344,10 +342,7 @@ matters less than which one actually matches what the customer typed. **`sort=di
 explicitly asks to sort by distance wants distance order, not distance-nudged-by-text-relevance.
 `sort=deliveryTime` relies on Elasticsearch's default `missing: "_last"` behavior for an ascending sort, so a
 pickup-only restaurant with no delivery-time estimate naturally sorts last rather than first. The underlying
-`bool` query (text match + every filter above) is unchanged either way, only the ordering differs. (An earlier
-version of this endpoint took raw `lat`/`lon`/`radiusKm` and always sorted geo-scoped results by distance; that
-was replaced by the address-required, filter-based design described here, with distance-sort now opt-in via
-`sort=distance`.)
+`bool` query (text match + every filter above) is unchanged either way, only the ordering differs.
 
 ## `GET /search/restaurant/:id`
 
@@ -387,15 +382,8 @@ error).
 `tests/testutil.ES(t)` resets both indices before each test; `RefreshIndex` forces visibility (ES's ~1s
 near-realtime refresh would otherwise hide a just-written doc from an immediate assertion).
 
-End-to-end path verified manually against a live stack (elasticsearch, rabbitmq, search-service, search-worker),
-including a real OpenCage account (search-service's own key, `OPENCAGE_API_KEY`): `restaurant.launched` messages
-published to the `restaurant.events` exchange are indexed by the worker; `GET /search` with a real Hamburg
-address resolves via OpenCage, hits the restaurant within its 10km delivery radius (name match, empty-`q`
-browse-all, and rating-boosted ordering all confirmed), and a Berlin address (~250km away, outside that radius)
-correctly returns no results. Cache behavior confirmed via request timing: a first search from a new address
-took ~540ms (real OpenCage call); an identical repeat search took ~5ms (`geocode` index hit, no external call).
-Typo/fuzzy matching was also confirmed separately against synthetic data. `search-service` is not host-exposed,
-same as every other service in this repo — only reachable through Traefik.
+`search-service` is not host-exposed, same as every other service in this repo — only reachable through
+Traefik.
 
 While standing up this stack, `search-service` hit the same Traefik network-IP-pinning bug already documented for
 `identity-service` (see the root-level compose infra notes) — Traefik advertised the `internal`-network IP
