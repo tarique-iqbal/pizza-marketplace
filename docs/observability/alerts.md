@@ -151,8 +151,8 @@ section`. Alerts are visible in Grafana only.
 
 ## Known gaps
 
-- **Alerts aren't delivered anywhere.** A contact point (email or chat) and a notification policy are still to
-  be added.
+- **Alerts aren't delivered anywhere.** No contact point (email or chat) or notification policy is
+  configured.
 - **The payment failure rule hasn't fired for real.** Dev has no live Mollie payments; its logic was checked with
   `promtool test rules` on the rule's own expression.
 - **No alerts on the observability stack itself.** If Prometheus or the Collector stops, the rules see no data,

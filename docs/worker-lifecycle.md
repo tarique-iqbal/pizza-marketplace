@@ -217,4 +217,4 @@ one that calls `Checker.Check(ctx)` and reflects the real dependency pings from 
 container-internal only, reachable only on the pod/container's own `:8081` directly, which is the actual
 motivation: this is preparation for the EKS deployment work, where a Kubernetes
 `livenessProbe`/`readinessProbe` would point `httpGet` checks at these exact paths and ports. No Kubernetes
-manifests exist yet to actually wire that up.
+manifests in this repo wire that up.
